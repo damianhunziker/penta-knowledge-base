@@ -106,6 +106,68 @@ class TestSearchHonesty:
         assert "warning" in payload
 
 
+class TestBindingFilterReachesTheBackend:
+    """The binding must be a FILTER in the query, not a post-processing step.
+
+    A post-filter would let an unbound book fill the top-k and only then be
+    dropped, so a bound book could never reach the prompt even when it is the
+    only one the agent may read.
+    """
+
+    def test_book_ids_are_sent_to_qdrant(self, monkeypatch):
+        seen = {}
+
+        def _query_points(**kwargs):
+            seen["filter"] = kwargs.get("query_filter")
+
+            class Response:
+                points = []
+
+            return Response()
+
+        class Client:
+            def query_points(self, **kwargs):
+                return _query_points(**kwargs)
+
+        class Model:
+            def embed_query(self, query):
+                return [0.0, 1.0]
+
+        monkeypatch.setattr(T, "_collection_ready", lambda: True)
+        monkeypatch.setattr(T, "_embedder_model", lambda: Model())
+        monkeypatch.setattr(T, "_qdrant", lambda: Client())
+
+        T._vector_search("colour", 5, book_ids=["albers", "lupton"])
+
+        condition = seen["filter"].must[0]
+        assert condition.key == "book_id"
+        assert sorted(condition.match.any) == ["albers", "lupton"]
+
+    def test_the_mock_catalog_respects_book_ids(self, no_corpus, monkeypatch):
+        """A bare install must not leak an unbound title through the demo path."""
+        monkeypatch.setattr(
+            T,
+            "_live_catalog",
+            lambda: {
+                "corpora": {
+                    "design": {
+                        "books": {
+                            "bound": {"title": "Grid systems", "authors": [], "year": 1981,
+                                      "tier": "standard", "chunks": 3},
+                            "unbound": {"title": "Grid secrets", "authors": [], "year": 1999,
+                                        "tier": "standard", "chunks": 3},
+                        }
+                    }
+                }
+            },
+        )
+        payload = json.loads(
+            T.knowledge_base___search(query="grid", top_k=5, book_ids=["bound"])
+        )
+        refs = [hit["kb_ref"] for hit in payload["results"]]
+        assert refs == ["knowledge_base:design/bound"]
+
+
 class TestNodeReportsMissingCorpus:
     def test_node_summary_explains_the_missing_corpus(self, no_corpus):
         import asyncio

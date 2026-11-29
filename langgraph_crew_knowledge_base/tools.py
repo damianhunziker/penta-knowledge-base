@@ -17,7 +17,7 @@ import os
 import uuid
 from dataclasses import dataclass, asdict
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -231,12 +231,19 @@ def _vector_search(
     corpora: Optional[List[str]] = None,
     tier: Optional[str] = None,
     book_id: Optional[str] = None,
+    book_ids: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Dense vector search over the indexed corpus (``[]`` when unavailable).
 
     ``book_id`` restricts the search to one book, which is what a per-book
     score profile needs: in a shared top-k a large book crowds a small one out
     entirely, so the small book's own scores would never be measured.
+
+    ``book_ids`` restricts it to the books an agent is bound to
+    (:mod:`langgraph_crew_knowledge_base.binding`). The filter is applied by
+    Qdrant, not after the fact: a post-filter would first let an unbound book
+    occupy the top-k and then throw most of it away, so a bound book could
+    never reach the prompt even though it is the only one the agent may read.
     """
     if not _collection_ready():
         return []
@@ -257,6 +264,10 @@ def _vector_search(
         if book_id:
             conditions.append(
                 {"key": "book_id", "match": {"value": str(book_id)}}
+            )
+        elif book_ids:
+            conditions.append(
+                {"key": "book_id", "match": {"any": [str(b) for b in book_ids]}}
             )
         if conditions:
             from qdrant_client import models as qm
@@ -388,6 +399,7 @@ def knowledge_base___search(
     tier: Optional[str] = None,
     top_k: int = 10,
     book_id: Optional[str] = None,
+    book_ids: Optional[List[str]] = None,
 ) -> str:
     """
     Search the knowledge base for relevant chunks.
@@ -400,12 +412,18 @@ def knowledge_base___search(
         book_id: Restrict the search to one book. Needed to profile a single
             book: in a shared top-k a large book crowds a small one out, so
             "how does THIS book answer" cannot be read from a corpus search.
+        book_ids: Restrict the search to these books. This is how a run is held
+            to its agent's binding (:mod:`binding`): an agent must never be
+            given a passage from a book it is not bound to, however well that
+            passage scores.
         
     Returns:
         JSON string with search results
     """
     # Real retrieval first: dense vector search over the indexed corpus.
-    vector_hits = _vector_search(query, top_k, corpora, tier, book_id=book_id)
+    vector_hits = _vector_search(
+        query, top_k, corpora, tier, book_id=book_id, book_ids=book_ids
+    )
     if vector_hits:
         return json.dumps(
             {
@@ -439,17 +457,22 @@ def knowledge_base___search(
     }
     
     catalog = _live_catalog()
+    # The same restriction the vector path applies: a book the agent is not
+    # bound to is not a candidate, not even in the demo catalog.
+    allowed = {str(b) for b in book_ids} if book_ids else None
     for corpus_id, corpus_data in (catalog.get("corpora") or {}).items():
         if corpora and corpus_id not in corpora:
             continue
-        for book_id, book_info in (corpus_data.get("books") or {}).items():
+        for kept_book, book_info in (corpus_data.get("books") or {}).items():
+            if allowed is not None and kept_book not in allowed:
+                continue
             if tier and book_info.get("tier") != tier:
                 continue
             
             # Check title
             if query_lower in book_info["title"].lower():
                 results.append({
-                    "kb_ref": f"knowledge_base:{corpus_id}/{book_id}",
+                    "kb_ref": f"knowledge_base:{corpus_id}/{kept_book}",
                     "title": book_info["title"],
                     "authors": book_info["authors"],
                     "year": book_info["year"],
@@ -462,7 +485,7 @@ def knowledge_base___search(
             # Check authors
             if any(query_lower in a.lower() for a in book_info["authors"]):
                 results.append({
-                    "kb_ref": f"knowledge_base:{corpus_id}/{book_id}",
+                    "kb_ref": f"knowledge_base:{corpus_id}/{kept_book}",
                     "title": book_info["title"],
                     "authors": book_info["authors"],
                     "year": book_info["year"],
@@ -476,7 +499,7 @@ def knowledge_base___search(
             for keyword, category in category_keywords.items():
                 if keyword in query_lower and category in book_info.get("categories", []):
                     results.append({
-                        "kb_ref": f"knowledge_base:{corpus_id}/{book_id}",
+                        "kb_ref": f"knowledge_base:{corpus_id}/{kept_book}",
                         "title": book_info["title"],
                         "authors": book_info["authors"],
                         "year": book_info["year"],

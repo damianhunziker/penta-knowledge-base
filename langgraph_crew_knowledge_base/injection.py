@@ -194,6 +194,7 @@ def knowledge_mid_run_injection(state: Dict[str, Any]) -> Dict[str, Any] | None:
         _query_for(state, messages),
         state=state,
         settings=settings,
+        task=_current_task(state),
     )
     if not block:
         # Nothing to inject: move the baseline so we retry after the next turn

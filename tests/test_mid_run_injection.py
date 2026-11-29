@@ -33,7 +33,7 @@ def fake_block(monkeypatch):
     """Replace retrieval with a fixed block so the hook is tested in isolation."""
     calls = {"n": 0}
 
-    def _build(query, state=None, settings=None, seen=None):
+    def _build(query, state=None, settings=None, seen=None, task=None):
         calls["n"] += 1
         if calls.get("empty"):
             return ""

@@ -69,18 +69,21 @@ def _assigned_titles_for(agent_id: str, state: Dict[str, Any]) -> List[str]:
     scope" — set once with ``assign_to_agent``, read on every task the agent
     runs. The planner can still pin additional titles per task; both lists are
     merged by the caller.
+
+    Resolved through :mod:`langgraph_crew_knowledge_base.binding` (manifest ∪
+    ladder store titles), the same answer the injection paths use, so the report
+    cannot list a title the run was not allowed to receive — or omit one it got.
     """
     if not agent_id:
         return []
     try:
-        from langgraph_crew_knowledge_base.assignments import books_for_agent
+        from langgraph_crew_knowledge_base.binding import for_agent
 
-        # Ladder-aware: deployment ∪ this customer ∪ this project. The active
-        # scope comes from access_scope, so a run in another project does not
-        # inherit a project-level grant.
-        return books_for_agent(agent_id)
-    except Exception:  # noqa: BLE001 - assignment is optional
-        logger.debug("[KNOWLEDGE_DISCOVERY] assignment lookup failed", exc_info=True)
+        return list(for_agent(agent_id).books)
+    except Exception as exc:  # noqa: BLE001 - assignment is optional
+        logger.warning(
+            "[KNOWLEDGE_DISCOVERY] assignment lookup failed for %s: %s", agent_id, exc
+        )
         return []
 
 

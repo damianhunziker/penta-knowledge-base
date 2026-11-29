@@ -44,3 +44,30 @@ def _no_cross_encoder(monkeypatch):
     except Exception:
         pass
     yield
+
+
+@_pytest.fixture(autouse=True)
+def _corpus_binding(monkeypatch):
+    """Bind every test run to one fake book.
+
+    Since the assignment gate landed (``binding.py``), an injection path with no
+    binding injects NOTHING — correct in production, useless for the tests that
+    are about chunk counts, budgets and index-page filtering. Those tests get
+    this binding; the gate itself is tested in ``test_binding_gate.py``, which
+    overrides this fixture per test.
+    """
+    try:
+        from langgraph_crew_knowledge_base import binding as _binding
+    except Exception:  # pragma: no cover - plugin importable in every real run
+        yield
+        return
+
+    def _for_agent(agent_id, **kwargs):
+        return _binding.Binding(
+            agent_id=str(agent_id or "test_agent"),
+            books=("book",),
+            source="store",
+        )
+
+    monkeypatch.setattr(_binding, "for_agent", _for_agent)
+    yield

@@ -82,6 +82,14 @@ An assignment is "this agent always has these titles in scope". It is stored
 with a **scope**, because a title given to an agent in one project must not
 silently follow that agent into every other project.
 
+It is also the **retrieval gate**: every injection (cold at task start, mid-run,
+and the mid-run memory-fusion pass) searches only inside the titles the running
+agent is bound to. An agent with no binding is injected **nothing**, and the
+reason is reported — the corpus is never searched unfiltered as a fallback. So a
+grant written under a wrong agent id stays invisible: if an agent receives no
+passages, check the id it actually runs under (`/knowledge agent <id>`), not the
+one you meant to write.
+
 | scope | who gets it | declared in |
 |-------|-------------|-------------|
 | `project` (default) | one project | `<project>/agents/<agent>.md` |

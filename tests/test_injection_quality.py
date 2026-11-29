@@ -145,7 +145,7 @@ class TestBuildTaskBlockUsesThem:
             _chunk(PROSE * 20, book="real", page=11),
             _chunk(PROSE * 10, book="real", page=12),
         ]
-        monkeypatch.setattr(runner, "_search", lambda q, n, s: hits)
+        monkeypatch.setattr(runner, "_search", lambda q, n, s, **_kw: hits)
         return hits
 
     def test_index_page_is_skipped_and_count_is_honoured(self, fake_search, monkeypatch):
@@ -158,7 +158,7 @@ class TestBuildTaskBlockUsesThem:
     def test_an_all_index_corpus_still_returns_something(self, fake_search, monkeypatch):
         """Better a weak hit than an empty prompt."""
         index = _chunk("\n".join(f"entry {i}, {100 + i}" for i in range(8)))
-        monkeypatch.setattr(runner, "_search", lambda q, n, s: [index])
+        monkeypatch.setattr(runner, "_search", lambda q, n, s, **_kw: [index])
         monkeypatch.setenv("KNOWLEDGE_TASK_CHUNKS", "3")
         block = runner.build_task_block({"id": "t1", "description": "colour"})
         assert block

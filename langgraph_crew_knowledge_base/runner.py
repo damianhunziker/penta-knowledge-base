@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Retrieval → injection blocks for the knowledge base plugin.
 
-Two entry points, both budget- and count-limited by
-:mod:`langgraph_crew_knowledge_base.settings`:
+Both entry points are budget- and count-limited by
+:mod:`langgraph_crew_knowledge_base.settings`, and both are **restricted to the
+titles the running agent is bound to** (:mod:`langgraph_crew_knowledge_base.
+binding`): an agent with no binding receives no corpus material, and the skip is
+reported instead of being filled with the whole corpus.
 
 ``build_task_block(task, state)``
     Cold injection: the chunks a task gets when it starts.
@@ -36,11 +39,22 @@ TASK_BLOCK_HEADER = "KNOWLEDGE DISCOVERY RESULT"
 MID_RUN_BLOCK_HEADER = "KNOWLEDGE BASE INFO"
 
 
-def _search(query: str, limit: int, settings: KnowledgeSettings) -> List[Chunk]:
+def _search(
+    query: str,
+    limit: int,
+    settings: KnowledgeSettings,
+    book_ids: Optional[Sequence[str]] = None,
+) -> List[Chunk]:
     """Run a corpus search and normalise the answer to ``Chunk`` objects.
 
     Uses the plugin's own tool wrapper when available (it owns the Qdrant
     connection details); anything unusable yields ``[]``.
+
+    ``book_ids`` is the agent's binding (:mod:`langgraph_crew_knowledge_base.
+    binding`) and is applied by the search itself, so an unbound title is never
+    a candidate at all. Passing ``None`` means "no restriction" and is reserved
+    for a corpus-wide lookup by an explicit caller (the manager, the per-book
+    profile) — an injection path always passes the binding.
 
     No score filtering happens here: the relevance decision belongs to
     :func:`apply_relevance`, which derives its floor from this query's own
@@ -54,7 +68,13 @@ def _search(query: str, limit: int, settings: KnowledgeSettings) -> List[Chunk]:
     try:
         from langgraph_crew_knowledge_base.tools import knowledge_base___search
 
-        raw = knowledge_base___search(query=query, corpora=None, tier=None, top_k=limit)
+        raw = knowledge_base___search(
+            query=query,
+            corpora=None,
+            tier=None,
+            top_k=limit,
+            book_ids=list(book_ids) if book_ids is not None else None,
+        )
         payload = json.loads(raw) if isinstance(raw, str) else (raw or {})
     except Exception:  # noqa: BLE001 - retrieval is best effort
         logger.debug("[KNOWLEDGE_BASE] search failed", exc_info=True)
@@ -310,6 +330,47 @@ def render_block(
     return "\n".join(parts).rstrip() + "\n"
 
 
+def _binding_or_none(
+    kind: str,
+    *,
+    task: Dict[str, Any] | None = None,
+    state: Dict[str, Any] | None = None,
+):
+    """The binding of the run, or ``None`` after REPORTING why it is unusable.
+
+    Every reason this returns ``None`` for is recorded in the one injection
+    report and logged as a warning: an agent without a corpus binding must not
+    look like an agent whose corpus had nothing relevant. When the bindings
+    cannot be read at all (Qdrant/SQLite/spec layer down) the error is carried
+    the same way — never by searching the whole corpus as a "fallback".
+    """
+    from langgraph_crew_knowledge_base import binding as binding_mod
+
+    try:
+        resolved = binding_mod.for_run(task=task, state=state)
+    except binding_mod.BindingUnavailable as exc:
+        reason = f"bindings unreadable — {exc}"
+    else:
+        if resolved.books:
+            return resolved
+        reason = resolved.describe()
+
+    logger.warning(
+        "[KNOWLEDGE_BASE] %s injection skipped (no book in scope): %s", kind, reason
+    )
+    try:
+        from app.core import injection_report
+
+        injection_report.record(
+            "knowledge",
+            count=0,
+            ordering_note=f"nothing injected: {reason}",
+        )
+    except Exception as exc:  # noqa: BLE001 - display only
+        logger.debug("[KNOWLEDGE_BASE] could not report the skip: %s", exc)
+    return None
+
+
 def build_task_block(
     task: Dict[str, Any] | None,
     state: Dict[str, Any] | None = None,
@@ -319,6 +380,11 @@ def build_task_block(
 
     The count comes from ``task["knowledge_chunks"]`` when the planner or the
     operator set it, otherwise from ``KNOWLEDGE_TASK_CHUNKS`` (default 3).
+
+    The passages are restricted to the books the running agent is bound to
+    (:mod:`binding`). Before that gate existed, the search was corpus-wide, so
+    a style-guide task was handed a chapter of a life-science research handbook
+    that belonged to another agent.
     """
     settings = settings or load_settings()
     if settings.disabled or not isinstance(task, dict):
@@ -334,10 +400,14 @@ def build_task_block(
     if not query:
         return ""
 
+    bound = _binding_or_none("task-start", task=task, state=state)
+    if bound is None:
+        return ""
+
     # Over-fetch so the gate can drop index pages and still leave `count`
     # real passages. The gate (not the old 0.35 cut) decides what survives:
     # per-query floor, adaptive fill to `count`, lexical rerank.
-    chunks = _search(query, count * 3, settings)
+    chunks = _search(query, count * 3, settings, book_ids=bound.books)
     usable = [c for c in chunks if not _is_index_page(c.text)]
     if usable:
         chunks = usable
@@ -363,12 +433,17 @@ def build_mid_run_block(
     state: Dict[str, Any] | None = None,
     settings: KnowledgeSettings | None = None,
     seen: Iterable[str] | None = None,
+    task: Dict[str, Any] | None = None,
 ) -> str:
     """Mid-run injection after N tool calls.
 
     ``query`` should describe what the agent is currently working on (its task
     plus the latest tool activity). Chunks already injected in this run are
     skipped, so repeated injections add new material instead of noise.
+
+    Restricted to the titles the running agent is bound to, exactly like the
+    cold block — mid-run was the path that delivered the design task a chapter
+    of another agent's research handbook.
     """
     settings = settings or load_settings()
     if not settings.mid_run_enabled:
@@ -377,11 +452,17 @@ def build_mid_run_block(
     if count <= 0:
         return ""
 
+    bound = _binding_or_none("mid-run", task=task, state=state)
+    if bound is None:
+        return ""
+
     already = set(seen or ())
     already |= _seen_refs(state)
 
     # Over-fetch so filtering out what the agent has seen still leaves `count`.
-    chunks = _search(query, (count + len(already)) * 2, settings)
+    chunks = _search(
+        query, (count + len(already)) * 2, settings, book_ids=bound.books
+    )
     fresh = [c for c in chunks if c.reference.kb_ref not in already]
     fresh = apply_relevance(fresh, query, settings, fill_target=count)[:count]
     fresh = _trim_to_budget(fresh, settings.budget_tokens)
