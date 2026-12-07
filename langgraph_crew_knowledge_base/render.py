@@ -149,9 +149,17 @@ def derive_broader_refs(kb_ref: str) -> dict[str, str | None]:
     path = kb_ref.split(":", 1)[1] if ":" in kb_ref else kb_ref
     
     if "#s:" in kb_ref:
-        # Section-level: derive chapter by removing the #s:... part
+        # Section-level: derive the parent by removing the #s:... part. Whether
+        # that parent is a chapter or the book depends on the ref shape this
+        # plugin indexes: `corpus/book#s:<section>` (book is the parent) vs the
+        # legacy `corpus/book/chapter#s:<section>` (a chapter is the parent).
         base, _ = kb_ref.rsplit("#s:", 1)
-        result["chapter"] = base
+        base_path = base.split(":", 1)[1] if ":" in base else base
+        if base_path.count("/") >= 2:
+            result["chapter"] = base
+            result["book"] = base.rsplit("/", 1)[0]
+        else:
+            result["book"] = base
         result["neighbours_call"] = f'kb_ref="{kb_ref}", before=1, after=1'
     elif path.count("/") == 2:
         # Chapter-level: corpus/book/chapter (2 slashes after prefix)
@@ -180,27 +188,29 @@ def render_read_response(
     This includes the content AND the invitations to go broader.
     The agent learns here that chapter/book are available.
     """
-    broader = derive_broader_refs(ref.kb_ref)
+    broad = derive_broader_refs(ref.kb_ref)
     
     invitations = []
-    
-    # If we showed a section, offer the chapter
-    if broader.get("chapter") and broader["chapter"] != ref.kb_ref:
-        invitations.append(
-            f'↳ read chapter   knowledge_base___read(kb_ref="{broader["chapter"]}")'
-        )
-    
-    # If we showed a chapter, offer the book
-    if broader.get("book") and broader["book"] != ref.kb_ref:
-        invitations.append(
-            f'↳ read book      knowledge_base___read(book_id="{ref.book_id}", '
-            f'around="{ref.section_path}")'
-        )
+    seen = {ref.kb_ref}
+
+    # If we showed a section, offer the chapter; if we showed a chapter, offer
+    # the book. Every invitation must be a call the tool actually accepts: the
+    # old book invitation passed `book_id=` and `around=`, which
+    # `knowledge_base___read` never had.
+    for label, target in (
+        ("chapter", broad.get("chapter")),
+        ("book", broad.get("book")),
+    ):
+        if target and target not in seen:
+            seen.add(target)
+            invitations.append(
+                f'↳ read {label}   knowledge_base___read(kb_ref="{target}")'
+            )
     
     # Neighbours (only for sections, not chapters)
-    if broader.get("neighbours_call"):
+    if broad.get("neighbours_call"):
         invitations.append(
-            f'↳ neighbours     knowledge_base___read({broader["neighbours_call"]})'
+            f'↳ neighbours     knowledge_base___read({broad["neighbours_call"]})'
         )
     
     # Budget notice if truncated
