@@ -5,6 +5,7 @@ This plugin owns the knowledge corpus (books, academic literature); its rules ap
 - **The corpus is the source of truth.** Titles, chunks and references live in Qdrant + SQLite, never in markdown files.
 - **Load the `knowledge-base` skill before the first knowledge action** (`tool_registry___system_request(tool_name="skills___skill_loader", arguments={"skill_name": "knowledge-base"})`). It has the tool map, kb_ref grammar and ingestion workflow.
 - **One invitation per chunk.** Every rendered chunk ends with one `↳ read section` line. The read response offers broader resolutions.
+- **`read` returns the corpus text, never a placeholder.** It resolves a section (`#s:`), a heading prefix, or the whole book from Qdrant in document order, and reports what a `budget_tokens` cut left out (`KNOWLEDGE_READ_BUDGET_TOKENS`, default 4000). A stub here is invisible to search — which only broke when a freshly installed title could be found but not read.
 - **License-first for chunking.** Never chunk a document without verifying the license (CC-BY, CC-BY-SA, MIT, public domain, or purchased). Unknown license = ask the user.
 - **Background chunking.** `chunk_document` with `background=True` is the default; large documents are never chunked synchronously.
 - **Assignments are training memory.** An assigned title reaches the agent at run start; it reads deeper on demand.

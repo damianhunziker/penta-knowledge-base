@@ -17,7 +17,7 @@ import os
 import uuid
 from dataclasses import dataclass, asdict
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,12 @@ KB_COLLECTION = os.getenv("KNOWLEDGE_COLLECTION", "knowledge_base_chunks")
 #: Embedding model used for the corpus (dense, 1024 dims for BGE-M3).
 KB_EMBED_MODEL = os.getenv("KNOWLEDGE_EMBED_MODEL", "BAAI/bge-m3")
 KB_EMBED_DIM = int(os.getenv("KNOWLEDGE_EMBED_DIM", "1024"))
+
+#: Token budget of one ``knowledge_base___read`` call (≈4 chars per token, the
+#: same convention the injection budget uses). A read is an explicit request
+#: for full text, so the ceiling is generous — the whole of a small book fits.
+#: A section that does not fit is cut at a boundary AND the cut is reported.
+KB_READ_BUDGET_TOKENS = int(os.getenv("KNOWLEDGE_READ_BUDGET_TOKENS", "4000"))
 
 _qdrant_client = None
 _embedder = None
@@ -522,6 +528,145 @@ def knowledge_base___search(
     }, indent=2)
 
 
+def _book_points(book_id: str, corpus: Optional[str] = None) -> List[Any]:
+    """Every indexed chunk of one book, in no relevance order.
+
+    A read is not a ranking: it must return what the corpus holds for the book,
+    so this scrolls with a ``book_id`` filter (indexed as a payload keyword)
+    instead of searching.
+
+    Paged with ``next_page_offset`` — ``scroll(limit=N)`` is one page, not "the
+    first N of everything".
+
+    Raises ``RuntimeError`` when the store cannot be queried: the caller turns
+    that into a message that names the cause, because "book not found" and
+    "store unreachable" must never look alike.
+    """
+    client = _qdrant()
+    if client is None:
+        raise RuntimeError("Qdrant unreachable (no instance with the collection)")
+    try:
+        from qdrant_client import models as qm
+    except Exception as exc:  # noqa: BLE001 - reported by the caller
+        raise RuntimeError(f"qdrant-client not importable: {exc}") from exc
+
+    conditions = [
+        qm.FieldCondition(key="book_id", match=qm.MatchValue(value=str(book_id)))
+    ]
+    if corpus:
+        conditions.append(
+            qm.FieldCondition(key="corpus", match=qm.MatchValue(value=str(corpus)))
+        )
+
+    points: List[Any] = []
+    offset = None
+    while True:
+        page, offset = client.scroll(
+            KB_COLLECTION,
+            limit=256,
+            offset=offset,
+            scroll_filter=qm.Filter(must=conditions),
+            with_payload=True,
+        )
+        page = page or []
+        points.extend(page)
+        if offset is None or not page:
+            break
+    return points
+
+
+def _sections_for(points: Iterable[Any]) -> List[Dict[str, Any]]:
+    """Group a book's chunks into sections, in document order.
+
+    ``chunk_index`` is the position of the chunk in the book, so sorting by it
+    reconstructs the document. Chunks that share a ``section_path`` are one
+    section: a long heading is split at paragraph boundaries and the parts
+    belong together when read.
+    """
+    ordered = sorted(
+        (p.payload or {} for p in points),
+        key=lambda payload: int(payload.get("chunk_index") or 0),
+    )
+
+    sections: List[Dict[str, Any]] = []
+    by_path: Dict[str, Dict[str, Any]] = {}
+    for payload in ordered:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            continue
+        path = str(payload.get("section_path") or "")
+        slot = by_path.get(path)
+        if slot is None:
+            slot = {
+                "section_path": path,
+                "heading": str(payload.get("heading") or ""),
+                "kb_ref": str(payload.get("kb_ref") or ""),
+                "text": text,
+                "chunks": 1,
+                "page_from": payload.get("page_from"),
+                "page_to": payload.get("page_to"),
+                "payload": payload,
+            }
+            by_path[path] = slot
+            sections.append(slot)
+        else:
+            slot["text"] = f"{slot['text']}\n\n{text}"
+            slot["chunks"] += 1
+            slot["page_to"] = payload.get("page_to") or slot["page_to"]
+    return sections
+
+
+def _select_sections(
+    sections: Sequence[Dict[str, Any]],
+    wanted: str,
+    before: int,
+    after: int,
+) -> Optional[List[Dict[str, Any]]]:
+    """The sections to return for ``wanted`` (a section path or a prefix).
+
+    An exact match that HAS children is a chapter, not a leaf: reading it
+    returns the heading plus everything below it. Reading a leaf returns that
+    leaf; ``before``/``after`` widen the block by neighbouring sections.
+
+    ``None`` means "the ref names nothing in this book" — the caller then lists
+    what does exist, so the agent can correct the ref instead of guessing.
+    """
+    if not wanted:
+        return list(sections)
+
+    prefix = f"{wanted}."
+    hits = [
+        index
+        for index, section in enumerate(sections)
+        if section["section_path"] == wanted
+        or section["section_path"].startswith(prefix)
+    ]
+    if not hits:
+        return None
+
+    low = max(0, hits[0] - max(0, int(before)))
+    high = min(len(sections), hits[-1] + 1 + max(0, int(after)))
+    return list(sections[low:high])
+
+
+def _cut_read_text(text: str, limit_chars: int) -> str:
+    """Shorten one section to ``limit_chars`` at a paragraph/sentence/word edge."""
+    text = text.strip()
+    if len(text) <= limit_chars:
+        return text
+    cut = text[:limit_chars]
+    for marker in ("\n\n", ". ", " "):
+        boundary = cut.rfind(marker)
+        if boundary > limit_chars // 2:
+            cut = cut[: boundary + len(marker)]
+            break
+    return (
+        cut.rstrip()
+        + "\n… (section shortened at the token budget — raise `budget_tokens` "
+        "to read the rest)"
+    )
+
+
 def knowledge_base___read(
     kb_ref: str,
     budget_tokens: Optional[int] = None,
@@ -529,69 +674,200 @@ def knowledge_base___read(
     after: int = 0,
 ) -> str:
     """
-    Read a section/chapter/book from the knowledge base.
-    
+    Read the REAL text of a section, a chapter, or a whole book.
+
+    This is what the `↳ read section` invitation of every search result points
+    at, and the only way to get the full text behind a passage the relevance
+    gate shortened. A book is returned section by section in document order,
+    each followed by its exact `kb_ref`, so a citation is copied rather than
+    composed.
+
     Args:
-        kb_ref: Knowledge base reference (e.g., "knowledge_base:academic/meadows-2008/ch3#s:1.2")
-        budget_tokens: Maximum tokens to return
-        before: Number of sections before to include
-        after: Number of sections after to include
-        
+        kb_ref: `knowledge_base:<corpus>/<book_id>` for the whole book,
+            `knowledge_base:<corpus>/<book_id>#s:<section_path>` for one
+            section, or `knowledge_base:<corpus>/<book_id>/<chapter>` for every
+            section under a chapter prefix. A bare `<corpus>/<book_id>` works
+            too.
+        budget_tokens: Ceiling for this answer (≈4 chars per token). Defaults to
+            `KNOWLEDGE_READ_BUDGET_TOKENS` (2500). Whatever the budget cuts off
+            is named in the answer.
+        before: Number of preceding sections to include (neighbours).
+        after: Number of following sections to include.
+
     Returns:
-        Rendered text with invitations to broader resolutions
+        The section text with its exact references, plus the broader
+        resolutions this call did not cover.
     """
     from langgraph_crew_knowledge_base.render import (
-        derive_broader_refs,
-        render_read_response,
         Reference,
+        render_read_response,
     )
-    
-    # TODO: Implement actual retrieval from Qdrant
-    # For now, return a placeholder
-    
-    # Parse the kb_ref
-    if not kb_ref.startswith("knowledge_base:"):
-        return f"Invalid kb_ref format: {kb_ref}"
-    
-    path = kb_ref.split(":", 1)[1]
-    parts = path.split("/")
-    
+
+    raw = str(kb_ref or "").strip()
+    path = raw.split(":", 1)[1] if raw.startswith("knowledge_base:") else raw
+
+    section_part = ""
+    if "#s:" in path:
+        path, section_part = path.split("#s:", 1)
+    parts = [part for part in path.split("/") if part]
     if len(parts) < 2:
-        return f"Invalid kb_ref: {kb_ref}"
-    
-    corpus = parts[0]
-    book_id = parts[1]
-    
-    # The book must exist in the corpus that is actually indexed.
-    book_info = _find_book(book_id, corpus) or {}
-    
-    if not book_info:
-        return f"Book not found: {kb_ref}"
-    
-    # Create a reference
+        return (
+            f"Invalid kb_ref: {kb_ref!r} — expected "
+            "`knowledge_base:<corpus>/<book_id>[#s:<section_path>]` or "
+            "`knowledge_base:<corpus>/<book_id>/<chapter>`."
+        )
+
+    corpus, book_id = parts[0], parts[1]
+    requested_corpus = corpus
+    wanted = section_part.strip() or "/".join(parts[2:]).strip()
+
+    try:
+        points = _book_points(book_id, corpus)
+        moved_from = ""
+        if not points and corpus:
+            # A ref can carry the wrong corpus while the book is indexed: say
+            # so, because "not found" would send the agent looking for a book
+            # that is right there.
+            elsewhere = _book_points(book_id)
+            if elsewhere:
+                moved_from = str(
+                    (elsewhere[0].payload or {}).get("corpus") or ""
+                )
+                points = elsewhere
+    except Exception as exc:  # noqa: BLE001 - the answer must say what failed
+        status = kb_status()
+        reason = status.get("reason") or f"{type(exc).__name__}: {exc}"
+        logger.warning("[KNOWLEDGE_BASE] read %s failed: %s", kb_ref, reason)
+        return (
+            f"Cannot read {kb_ref}: the knowledge store is not readable — "
+            f"{reason}. Nothing was returned; this is not an empty section."
+        )
+
+    if not points:
+        status = kb_status()
+        if not status.get("ready"):
+            return (
+                f"Cannot read {kb_ref}: no readable corpus — "
+                f"{status.get('reason') or 'collection unavailable'}. "
+                "Nothing was returned."
+            )
+        return (
+            f"Book not indexed: {book_id!r} has no chunks in the corpus "
+            f"(looked under corpus {corpus!r}). `knowledge_base___list` shows "
+            "what is indexed — a book missing there was never chunked, or its "
+            "chunks were removed."
+        )
+
+    if moved_from and moved_from != corpus:
+        logger.info(
+            "[KNOWLEDGE_BASE] %s is indexed under %r, not %r",
+            book_id, moved_from, corpus,
+        )
+        corpus = moved_from
+
+    sections = _sections_for(points)
+    if not sections:
+        return (
+            f"{book_id!r} is indexed but holds no text chunks "
+            f"({len(points)} point(s) without `text`). Re-ingest the document."
+        )
+
+    selected = _select_sections(sections, wanted, before, after)
+    if selected is None:
+        available = ", ".join(
+            f"`{s['section_path']}`" for s in sections[:30] if s["section_path"]
+        )
+        more = "" if len(sections) <= 30 else f" … and {len(sections) - 30} more"
+        return (
+            f"Section {wanted!r} is not part of {book_id!r}. "
+            f"Available sections: {available or '(none named)'}{more}. "
+            "Reading the book itself lists them all: "
+            f'knowledge_base___read(kb_ref="knowledge_base:{corpus}/{book_id}")'
+        )
+
+    payload = sections[0]["payload"]
+    title = str(payload.get("title") or book_id)
+    authors = tuple(str(a) for a in (payload.get("authors") or ()))
+    year = payload.get("year")
+    tier = str(payload.get("tier") or "standard")
+
+    budget = int(budget_tokens or KB_READ_BUDGET_TOKENS)
+    # 200 chars is the floor: a read must return something legible even when the
+    # caller asks for a tiny budget, and the header alone costs most of that.
+    limit_chars = max(200, budget * 4)
+    book_ref = f"knowledge_base:{corpus}/{book_id}"
+
+    header = [f"# {title}" + (f" ({year})" if year else "")]
+    if authors:
+        header.append(", ".join(authors))
+    header.append(
+        book_ref
+        + f" · {len(selected)} of {len(sections)} section(s)"
+        + (" (whole book)" if len(selected) == len(sections) else "")
+    )
+    if corpus != requested_corpus:
+        # A ref can name the wrong corpus; the book was found anyway. Say so —
+        # a silently corrected ref teaches the agent nothing and hides a wrong
+        # assumption in whatever it writes next.
+        header.append(
+            f"NOTE: this book is indexed under corpus {corpus!r}, not "
+            f"{requested_corpus!r} — read from there."
+        )
+    header.append("")
+
+    lines = list(header)
+    used_chars = sum(len(line) + 1 for line in header)
+    rendered = 0
+    for section in selected:
+        head = (
+            f"## {section['heading'] or section['section_path'] or '(untitled)'}\n"
+            f"   {section['kb_ref'] or book_ref}"
+        )
+        body = section["text"].strip()
+        cost = len(head) + len(body) + 2
+        if used_chars + cost > limit_chars:
+            if rendered:
+                break
+            # Even the first section is larger than the budget: shorten it and
+            # say that it was shortened.
+            room = max(120, limit_chars - used_chars - len(head) - 2)
+            body = _cut_read_text(body, room)
+            cost = len(head) + len(body) + 2
+        lines.extend([head, body, ""])
+        used_chars += cost
+        rendered += 1
+
+    truncated = rendered < len(selected)
+    if truncated:
+        lines.append(
+            f"[read stopped at the {budget}-token budget "
+            f"(used {used_chars // 4}): {rendered} of {len(selected)} selected "
+            f"section(s) returned, {len(selected) - rendered} still unread — "
+            "ask for them by kb_ref or raise `budget_tokens`]"
+        )
+
+    first = selected[0] if wanted and rendered else None
     ref = Reference(
-        kb_ref=kb_ref,
-        title=book_info["title"],
-        authors=tuple(book_info["authors"]),
-        year=book_info.get("year"),
-        page_from=None,
-        page_to=None,
-        section_path="",
-        tier=book_info.get("tier", "standard"),
+        kb_ref=(first or {}).get("kb_ref") or book_ref,
+        title=title,
+        authors=authors,
+        year=year,
+        page_from=(first or {}).get("page_from"),
+        page_to=(first or {}).get("page_to"),
+        section_path=(first or {}).get("section_path", ""),
+        tier=tier,
         book_id=book_id,
         corpus=corpus,
     )
-    
-    # Mock content
-    text = f"[Content from {book_info['title']} would appear here...]\n\n"
-    text += f"This is a placeholder for the actual content from {kb_ref}.\n"
-    text += "The real implementation will fetch chunks from Qdrant.\n"
-    
+
     return render_read_response(
-        text=text,
+        text="\n".join(lines).rstrip(),
         ref=ref,
-        budget_used=100,
-        budget_max=budget_tokens or 2500,
+        budget_used=min(budget, used_chars // 4),
+        budget_max=budget,
+        # `truncated` is False on purpose: the block above already reports the
+        # budget AND which sections are still unread, which the renderer cannot
+        # know. One truncation notice, not two.
         truncated=False,
     )
 

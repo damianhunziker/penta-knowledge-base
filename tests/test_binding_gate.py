@@ -226,7 +226,7 @@ class TestFusionPassRaises:
         fi = pytest.importorskip("langgraph_crew_memory.fused_injection")
 
         with pytest.raises(RuntimeError) as exc:
-            fi._collect_knowledge("brand style guide", "designer_agent")
+            fi._collect_knowledge("brand style guide", "designer_agent", 3)
         assert "designer_agent" in str(exc.value)
         assert "no knowledge binding" in str(exc.value)
 
@@ -234,5 +234,5 @@ class TestFusionPassRaises:
         fi = pytest.importorskip("langgraph_crew_memory.fused_injection")
 
         with pytest.raises(RuntimeError) as exc:
-            fi._collect_knowledge("anything", "")
+            fi._collect_knowledge("anything", "", 3)
         assert "no agent identity" in str(exc.value)

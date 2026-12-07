@@ -28,17 +28,25 @@ tool_registry___system_request(tool_name="knowledge_base___ingest_from_root",
 ## kb_ref Grammar
 
 ```
-knowledge_base:corpus/book-id                    # book
-knowledge_base:corpus/book-id/chapter            # chapter  
-knowledge_base:corpus/book-id/chapter#s:section  # section
+knowledge_base:corpus/book-id                    # book (every section, in order)
+knowledge_base:corpus/book-id/chapter            # every section under a heading prefix
+knowledge_base:corpus/book-id#s:section          # one section
 ```
+
+`read` returns the REAL text Qdrant holds, section by section in document order,
+each with its exact `kb_ref` above the text — copy a ref, never compose one.
+`before=` / `after=` add neighbouring sections; `budget_tokens` defaults to
+`KNOWLEDGE_READ_BUDGET_TOKENS` (4000) and every cut is reported ("read stopped
+at the N-token budget: 13 of 17 section(s) returned"). A `read` that cannot
+fetch says why (store unreachable / book not indexed / section not part of the
+book + the sections that do exist) — it never answers with a placeholder.
 
 ## Tools
 
 | Tool | Action |
 |------|--------|
-| `search` | Query corpus |
-| `read` | Get section/chapter content |
+| `search` | Query corpus (ranked passages, one invitation line each) |
+| `read` | Full text of a section / chapter / book from Qdrant |
 | `list` | Browse by corpus/tier |
 | `recommend_titles` | Get suggestions by topic |
 | `ingest_from_root` | Add MD/PDF from vault |
