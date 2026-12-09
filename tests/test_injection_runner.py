@@ -44,7 +44,13 @@ def fake_search(monkeypatch):
     def _search(query, corpora=None, tier=None, top_k=10, **kw):
         seen["limit"] = top_k
         seen["queries"].append(query)
-        return json.dumps({"results": [_hit(i) for i in range(1, top_k + 1)]})
+        # A real hit answers the query, so its text contains the query's words:
+        # the gate's lexical fallback drops passages that share none of them.
+        hits = [
+            {**_hit(i), "text": f"Passage number {i} about {query}."}
+            for i in range(1, top_k + 1)
+        ]
+        return json.dumps({"results": hits})
 
     import langgraph_crew_knowledge_base.tools as tools_mod
 

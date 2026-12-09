@@ -155,10 +155,19 @@ class TestBuildTaskBlockUsesThem:
         assert "idx" not in block, "the index page must not be injected"
         assert block.count("\n[kb:") == 3
 
-    def test_an_all_index_corpus_still_returns_something(self, fake_search, monkeypatch):
-        """Better a weak hit than an empty prompt."""
+    def test_an_all_index_corpus_injects_nothing(self, fake_search, monkeypatch):
+        """An index page is not a weak hit, it is no hit — say so, inject nothing.
+
+        This used to assert the opposite ("better a weak hit than an empty
+        prompt"). That rule is what put an unrelated guide into a PHP task: with
+        the cross-encoder unreachable the gate kept the best of a bad set, and
+        the model then answered the injected block instead of the task. The
+        fallback now drops passages that share no content word with the query,
+        and the skip is reported by the gate (warning + injection report).
+        """
         index = _chunk("\n".join(f"entry {i}, {100 + i}" for i in range(8)))
         monkeypatch.setattr(runner, "_search", lambda q, n, s, **_kw: [index])
         monkeypatch.setenv("KNOWLEDGE_TASK_CHUNKS", "3")
         block = runner.build_task_block({"id": "t1", "description": "colour"})
-        assert block
+        assert block == ""
+

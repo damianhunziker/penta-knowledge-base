@@ -77,9 +77,9 @@ def _assigned_titles_for(agent_id: str, state: Dict[str, Any]) -> List[str]:
     if not agent_id:
         return []
     try:
-        from langgraph_crew_knowledge_base.binding import for_agent
+        from langgraph_crew_knowledge_base.binding import for_agent_in_run
 
-        return list(for_agent(agent_id).books)
+        return list(for_agent_in_run(agent_id, state=state).books)
     except Exception as exc:  # noqa: BLE001 - assignment is optional
         logger.warning(
             "[KNOWLEDGE_DISCOVERY] assignment lookup failed for %s: %s", agent_id, exc

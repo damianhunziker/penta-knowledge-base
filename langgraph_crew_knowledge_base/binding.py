@@ -226,8 +226,85 @@ def for_run(
     task: Optional[Dict[str, Any]] = None,
     state: Optional[Dict[str, Any]] = None,
 ) -> Binding:
-    """Resolve the binding of the agent this task/run belongs to."""
-    return for_agent(agent_for(task=task, state=state))
+    """Resolve the binding of the agent this task/run belongs to.
+
+    The scope is part of the question, not scenery: a grant is resolved through
+    the ladder (deployment ∪ this customer ∪ this project), so a resolution that
+    drops customer/project makes every project- and client-scoped grant
+    invisible to retrieval. That is exactly what happened: the grants existed in
+    the store and reached no run, so the only corpus material a PHP migration
+    task on ``developer_agent`` could get was the **deployment-wide** OWASP
+    LangGraph guide, which the gate then had to inject because its binding
+    offered nothing else.
+    """
+    return for_agent_in_run(agent_for(task=task, state=state), task=task, state=state)
+
+
+def for_agent_in_run(
+    agent_id: str,
+    *,
+    task: Optional[Dict[str, Any]] = None,
+    state: Optional[Dict[str, Any]] = None,
+) -> Binding:
+    """One agent's binding **in the scope of this run** (same answer as ``for_run``).
+
+    Every caller that reports what a run may read has to ask the same question
+    the injection paths ask, including the scope; otherwise the report omits the
+    titles the run actually received.
+    """
+    customer, project = _scope_of(task, state)
+    return for_agent(str(agent_id or ""), customer=customer, project=project)
+
+
+def _scope_of(
+    task: Optional[Dict[str, Any]] = None,
+    state: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str]:
+    """``(customer, project)`` of the run: the run's own scope first.
+
+    The contextvar is authoritative — it is what the runtime set when the
+    namespace was chosen, and it is what the manager CLI resolves against. A
+    task or state value only fills a gap, because a plan entry is data the
+    planner produced and must not be able to point the binding at another
+    project's grants.
+
+    Both spellings are accepted because the graph carries ``customer_id`` while
+    older call sites pass ``customer``.
+    """
+    task = task if isinstance(task, dict) else {}
+    state = state if isinstance(state, dict) else {}
+
+    def _first(*values: Any) -> str:
+        for value in values:
+            text = str(value or "").strip()
+            if text:
+                return text
+        return ""
+
+    try:
+        from langgraph_crew_knowledge_base.assignments import current_scope
+
+        live = current_scope()
+    except Exception as exc:  # noqa: BLE001 - scope is contextual, never fatal
+        logger.debug("[KNOWLEDGE_BASE] run scope unreadable: %s", exc)
+        live = {}
+
+    customer = _first(
+        live.get("customer"),
+        state.get("customer_id"),
+        state.get("customer"),
+        task.get("customer_id"),
+        task.get("customer"),
+    )
+    project = _first(
+        live.get("project"),
+        state.get("project_id"),
+        state.get("project"),
+        task.get("project_id"),
+        task.get("project"),
+    )
+    return customer, project
+
 
 
 __all__ = [
@@ -235,5 +312,6 @@ __all__ = [
     "BindingUnavailable",
     "agent_for",
     "for_agent",
+    "for_agent_in_run",
     "for_run",
 ]

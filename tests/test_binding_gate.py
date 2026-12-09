@@ -121,6 +121,108 @@ class TestResolution:
         assert B.agent_for(state={"active_agent": "designer_agent"}) == "designer_agent"
 
 
+class TestRunScope:
+    """The scope is part of the question, not scenery.
+
+    ``for_run`` resolved the agent but dropped customer/project, so the ladder
+    (deployment ∪ customer ∪ project) collapsed to deployment only: every
+    project- and client-scoped grant existed in the store and reached no run. A
+    PHP migration task therefore had nothing but the deployment-wide OWASP
+    LangGraph guide to draw on.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _real_resolver(self, monkeypatch):
+        """Undo the suite-wide fake binding: these tests are about ``for_run``."""
+        monkeypatch.setattr(B, "for_agent", REAL_FOR_AGENT)
+
+    def test_a_project_grant_reaches_the_run(self, monkeypatch):
+        seen = {}
+
+        def _books(agent_id, **kwargs):
+            seen.update(kwargs)
+            return ["from-store"]
+
+        monkeypatch.setattr(B, "_manifest_titles", lambda a: ([], True, ""))
+        monkeypatch.setattr(assignments, "books_for_agent", _books, raising=False)
+        bound = B.for_run(
+            state={
+                "customer_id": "kalk-ex",
+                "project_id": "adminsoft",
+                "active_agent": "developer_agent",
+            }
+        )
+        assert seen == {"customer": "kalk-ex", "project": "adminsoft"}
+        assert list(bound.books) == ["from-store"]
+
+    def test_the_older_spelling_is_accepted_too(self, monkeypatch):
+        seen = {}
+
+        def _books(agent_id, **kwargs):
+            seen.update(kwargs)
+            return []
+
+        monkeypatch.setattr(B, "_manifest_titles", lambda a: ([], True, ""))
+        monkeypatch.setattr(assignments, "books_for_agent", _books, raising=False)
+        B.for_run(task={"customer": "c1", "project": "p1", "role": "x"})
+        assert seen == {"customer": "c1", "project": "p1"}
+
+    def test_the_run_context_wins_over_a_task_dict(self, monkeypatch):
+        """A plan entry is data; it must not point the binding at another project."""
+        seen = {}
+
+        def _books(agent_id, **kwargs):
+            seen.update(kwargs)
+            return []
+
+        monkeypatch.setattr(B, "_manifest_titles", lambda a: ([], True, ""))
+        monkeypatch.setattr(assignments, "books_for_agent", _books, raising=False)
+        monkeypatch.setattr(
+            assignments,
+            "current_scope",
+            lambda: {"customer": "ctx-c", "project": "ctx-p"},
+            raising=False,
+        )
+        B.for_run(task={"customer": "other", "project": "other", "role": "x"})
+        assert seen == {"customer": "ctx-c", "project": "ctx-p"}
+
+    def test_the_context_fills_a_gap(self, monkeypatch):
+        seen = {}
+
+        def _books(agent_id, **kwargs):
+            seen.update(kwargs)
+            return []
+
+        monkeypatch.setattr(B, "_manifest_titles", lambda a: ([], True, ""))
+        monkeypatch.setattr(assignments, "books_for_agent", _books, raising=False)
+        monkeypatch.setattr(
+            assignments,
+            "current_scope",
+            lambda: {"customer": "ctx-c", "project": "ctx-p"},
+            raising=False,
+        )
+        B.for_run(state={"active_agent": "x"})
+        assert seen == {"customer": "ctx-c", "project": "ctx-p"}
+
+    def test_an_unreadable_context_does_not_break_the_binding(self, monkeypatch):
+        seen = {}
+
+        def _books(agent_id, **kwargs):
+            seen.update(kwargs)
+            return ["b"]
+
+        def _boom():
+            raise RuntimeError("no context")
+
+        monkeypatch.setattr(B, "_manifest_titles", lambda a: ([], True, ""))
+        monkeypatch.setattr(assignments, "books_for_agent", _books, raising=False)
+        monkeypatch.setattr(assignments, "current_scope", _boom, raising=False)
+        bound = B.for_run(state={"active_agent": "x"})
+        assert seen == {"customer": "", "project": ""}
+        assert list(bound.books) == ["b"]
+
+
+
 class TestNoBindingNoInjection:
     def test_cold_block_is_empty_and_search_is_never_called(
         self, search_spy, caplog
