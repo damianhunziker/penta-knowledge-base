@@ -98,6 +98,11 @@ The allowlist names open-access publishers and public-domain libraries
 Gutenberg, Internet Archive, WHO/UN/World Bank/OECD/EU/IPCC, `*.gov`). Extending
 it is an operator edit; the model cannot widen its own reach.
 
+`Knowledge/_incoming/` is a landing zone, not a shelf: install what you keep and
+delete the rest (a file name carries the content hash, so re-fetching the same
+document is the same file). Nothing prunes it automatically, and a batch ingest
+refuses to sweep it into a folder-wide licence.
+
 ## File Ingestion
 
 Ingest markdown and PDF files from vault roots. **The licence is part of the
