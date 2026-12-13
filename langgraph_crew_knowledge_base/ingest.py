@@ -228,8 +228,6 @@ def _host_path(container_path: str) -> str:
     """
     if not container_path:
         return container_path
-    if os.path.exists(container_path):
-        return container_path
     try:
         container_root = os.getenv("VAULT_CONTAINER_ROOT", "/vault").rstrip("/")
         host_root = os.getenv("VAULT_HOST_ROOT", "").rstrip("/")
@@ -237,8 +235,20 @@ def _host_path(container_path: str) -> str:
             mapped = host_root + container_path[len(container_root):]
             if os.path.exists(mapped):
                 return mapped
+        elif os.path.exists(container_path):
+            return container_path
     except Exception:  # noqa: BLE001 - path mapping must not raise
         pass
+    # Neither the path nor a configured host translation exists. Return it as
+    # given and say so: the caller's OSError ("No such file") must not be the
+    # only trace of a misconfigured root, and a silently "translated" path that
+    # does not exist is how a plugin writes into a directory the app never reads.
+    logger.warning(
+        "[KNOWLEDGE_INGEST] root path %s does not exist and could not be mapped "
+        "to a host path (VAULT_HOST_ROOT=%r, VAULT_CONTAINER_ROOT=%r) — using it "
+        "as given", container_path,
+        os.getenv("VAULT_HOST_ROOT", ""), os.getenv("VAULT_CONTAINER_ROOT", "/vault"),
+    )
     return container_path
 
 

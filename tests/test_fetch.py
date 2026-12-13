@@ -430,3 +430,56 @@ class TestDownloadThenInstall:
         )
         assert payload["status"] == "indexed", payload
         assert payload["license_authority"] == "human-approval"
+
+
+class TestTheLandingZoneIsTheVault:
+    """Downloads and chunks must agree on one directory.
+
+    In a live run the fetch wrote into
+    ``/vault/client_vaults/Damian/Projects/GreenTechnology/Knowledge/_incoming``
+    (vaultforge had resolved ``project-vault`` to the project) while the chunk
+    call looked in ``/vault/client_vaults/Damian/Knowledge/_incoming`` — the
+    plugin's own host-side resolution. The files were downloaded and "not
+    found", which reads like a broken download instead of two path resolvers.
+    """
+
+    def test_the_plugin_resolution_agrees_with_the_app_root(self, tmp_path, monkeypatch):
+        from langgraph_crew_knowledge_base import ingest as I
+
+        project = tmp_path / "Damian" / "Projects" / "GreenTechnology"
+        project.mkdir(parents=True)
+
+        try:
+            from app.core import roots
+
+            monkeypatch.setattr(
+                roots, "spec_for",
+                lambda name: roots.RootSpec(
+                    name=name, kind="vault", mode="rw", levels=("project",),
+                    server="vaultforge", path=str(project),
+                ),
+            )
+            monkeypatch.setattr(I, "_get_vault_path_for_root", lambda name: str(project))
+        except ImportError:  # pragma: no cover - the app is not on this path
+            monkeypatch.setattr(I, "_get_vault_path_for_root", lambda name: str(project))
+
+        resolved = I.resolve_root_path("project-vault:Knowledge/_incoming/a.pdf")
+
+        assert resolved == str(project / "Knowledge" / "_incoming" / "a.pdf")
+
+    def test_a_path_that_exists_is_never_rewritten(self, tmp_path, monkeypatch):
+        from langgraph_crew_knowledge_base import ingest as I
+
+        real = tmp_path / "vault" / "client_vaults" / "Knowledge" / "x.md"
+        real.parent.mkdir(parents=True)
+        real.write_text("x", encoding="utf-8")
+        host_root = tmp_path / "host"
+        host_root.mkdir()
+        (host_root / "client_vaults" / "Knowledge").mkdir(parents=True)
+
+        monkeypatch.setenv("VAULT_CONTAINER_ROOT", str(tmp_path / "vault"))
+        monkeypatch.setenv("VAULT_HOST_ROOT", str(host_root))
+
+        # Inside the app the container path exists: a "helpful" translation to
+        # the host tree would point the write at a directory nobody reads.
+        assert I._host_path(str(real)) == str(real)

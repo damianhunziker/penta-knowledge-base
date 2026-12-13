@@ -1039,3 +1039,87 @@ class TestDiscoveryDoesNotAsk:
         assert fetch == [], "nothing to check, nothing to download"
         assert summary["not_installable"] == 1
         assert report["round2_web"]["needs_decision"][0]["reason"] == "licence not verified"
+
+
+class TestTheScoutInstallIsNotRepeated:
+    """The scout installs in round 3; the run must not install the same title again.
+
+    A live run chunked six papers, listed the same six in `round2_web.candidates`,
+    and the candidate pass fetched and chunked them a second time — a second book
+    per paper with a different title spelling ("…based on elastic deformation of
+    nanopores" vs "…based on THE elastic deformation of nanopores…").
+    """
+
+    def _report(self, title):
+        return {
+            "round2_web": {
+                "candidates": [
+                    {"title": title, "url": "https://doi.org/10.1093/nsr/nwad216",
+                     "license": "CC-BY-4.0",
+                     "license_url": "https://creativecommons.org/licenses/by/4.0/"}
+                ],
+                "needs_decision": [],
+            },
+            "round3_installed": {"chunked": [], "assigned": [], "skipped": []},
+        }
+
+    def test_a_title_already_indexed_is_not_chunked_again(self, monkeypatch):
+        fetched = []
+        installed = []
+        monkeypatch.setattr(decisions, "_install",
+                            lambda d, **kw: installed.append(d.title) or {"status": "indexed"})
+
+        monkeypatch.setattr(
+            decisions, "_indexed_title",
+            lambda corpus, title: "nanofluidic-memristor-based-on-elastic-deformation-of-nanopores",
+        )
+        monkeypatch.setattr(
+            decisions, "_fetch",
+            lambda d: (fetched.append(d.title) or d, "", {}),
+        )
+
+        report = self._report(
+            "Nanofluidic memristor based on the elastic deformation of nanopores"
+        )
+        summary = asyncio.run(decisions.settle_open_decisions(
+            report, ask_human=False, corpus="Damian_GreenTechnology",
+        ))
+        report_chunks = report["round3_installed"]["chunked"]
+
+        # The download may still happen (the corpus check runs on the title the
+        # answer states, which the fetch may have corrected) — but it is never
+        # chunked into a second book.
+        assert summary["already_installed"] == 1
+        assert summary["auto_installed"] == 0
+        assert report_chunks == [] 
+        assert summary["auto_installed"] == 0
+
+    def test_an_unknown_title_is_still_fetched(self, monkeypatch):
+        fetched = []
+        monkeypatch.setattr(decisions, "_indexed_title", lambda corpus, title: "")
+        monkeypatch.setattr(
+            decisions, "_fetch",
+            lambda d: (fetched.append(d.title) or d, "", {
+                "status": "downloaded", "root_ref": "project-vault:Knowledge/_incoming/x.pdf",
+                "license": "cc-by", "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                "license_authority": "openalex",
+            }),
+        )
+        monkeypatch.setattr(decisions, "_install", lambda d, **kw: {
+            "status": "indexed", "book_id": "x", "chunks": 3})
+        monkeypatch.setattr(decisions, "_assign", lambda *a, **k: "assigned")
+
+        summary = asyncio.run(decisions.settle_open_decisions(
+            self._report("A paper nobody has"),
+            ask_human=False, corpus="Damian_GreenTechnology",
+        ))
+
+        assert fetched == ["A paper nobody has"]
+        assert summary["auto_installed"] == 1
+
+    def test_an_unreadable_index_does_not_block_the_fetch(self, monkeypatch):
+        def boom(*args, **kwargs):
+            raise RuntimeError("qdrant is down")
+
+        monkeypatch.setattr("langgraph_crew_knowledge_base.tools._qdrant", boom)
+        assert decisions._indexed_title("c", "A title") == ""

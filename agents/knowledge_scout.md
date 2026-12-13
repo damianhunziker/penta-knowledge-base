@@ -268,6 +268,14 @@ is unattended: it does not use them. Never make a run wait for an answer nobody
 is there to give — that is how a report with twelve papers and an empty corpus is
 produced.
 
+### Fetch once, chunk once
+
+A candidate you installed in this run is **done**. Do not fetch it again after
+chunking (the chunks already hold the text), and do not list it twice in
+`round2_web.candidates` under two spellings of the title — a second book for one
+paper answers every query twice. The run also checks the corpus by title before
+it fetches from your report, so a duplicate costs a warning, not a second copy.
+
 **Assign** to an agent, at the narrowest level that is correct:
 
     scope="custom"      every customer and project (the deployment corpus) —

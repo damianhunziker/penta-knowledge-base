@@ -658,7 +658,19 @@ def _auto_install(
     """
     from langgraph_crew_knowledge_base import licences
 
+    corpus = decision.corpus or FALLBACK_CORPUS
     decision, fetch_error, fetch_record = _fetch(decision)
+    if not fetch_error and _indexed_title(corpus, decision.title or _title_of(fetch_record)):
+        # The scout installed it before answering (round 3), so it is already
+        # chunked and assigned. Fetching it again would add a second book for
+        # the same paper — two copies of one title answer every query twice.
+        summary["already_installed"] += 1
+        logger.warning(
+            "[KNOWLEDGE_DECISION] %r is already indexed in %s — not chunked "
+            "again", decision.title or _title_of(fetch_record), corpus,
+        )
+        return None
+
     if fetch_record:
         _note_fetch(report, fetch_record)
     if fetch_error:
@@ -743,6 +755,51 @@ def _auto_install(
     return None
 
 
+def _indexed_title(corpus: str, title: str) -> str:
+    """The ``book_id`` a title is already indexed under, or ``""``.
+
+    The scout installs in round 3; the run's own candidate pass then sees the
+    same title in ``round2_web.candidates`` and must not fetch and chunk it a
+    second time. Comparing titles is what makes that check possible before a
+    download — the file it would fetch has a content-hash name, so a path check
+    cannot see it.
+    """
+    wanted = _norm(title)
+    if not wanted or not corpus:
+        return ""
+    try:
+        from langgraph_crew_knowledge_base.indexer import COLLECTION
+        from langgraph_crew_knowledge_base.tools import _qdrant
+        from qdrant_client import models as qm
+
+        client = _qdrant()
+        points, _ = client.scroll(
+            collection_name=COLLECTION,
+            scroll_filter=qm.Filter(must=[
+                qm.FieldCondition(key="corpus", match=qm.MatchValue(value=corpus))
+            ]),
+            limit=4096,
+            with_payload=["book_id", "title"],
+            with_vectors=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - unseen corpus must not block a fetch
+        logger.warning(
+            "[KNOWLEDGE_DECISION] cannot check whether %r is already in %s (%s) "
+            "— installing it again", title, corpus, exc,
+        )
+        return ""
+    for point in points:
+        payload = point.payload or {}
+        if _norm(payload.get("title")) == wanted or _norm(payload.get("book_id")) == wanted:
+            return _text(payload.get("book_id"))
+    return ""
+
+
+def _title_of(record: Optional[Dict[str, Any]]) -> str:
+    """The title a fetch answer states (the register's, when it has one)."""
+    return _text((record or {}).get("title"))
+
+
 def _install_record(
     decision: OpenDecision,
     payload: Dict[str, Any],
@@ -802,6 +859,7 @@ async def settle_open_decisions(
         "not_installable": 0,
         "not_open_access": 0,
         "not_fetchable": 0,
+        "already_installed": 0,
         "fetched": 0,
         "auto_installed": 0,
         "candidates": 0,

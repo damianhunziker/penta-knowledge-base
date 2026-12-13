@@ -561,6 +561,11 @@ class KnowledgeDiscoveryNode(NodeAgent):
                     detail += f" · ⬇️ {downloaded - by_run} downloaded (not yet indexed)"
                 if refused:
                     detail += f" · ❌ {refused} not downloadable (reason in the report)"
+                already = int((findings.get("decisions") or {}).get("already_installed") or 0)
+                if already:
+                    # The scout installed them itself; the run skipped the
+                    # duplicates it would otherwise have fetched again.
+                    detail += f" · ↻ {already} already in the corpus (not fetched again)"
                 meta = findings.get("decisions") or {}
                 if "awaiting" in meta:
                     awaiting = int(meta.get("awaiting") or 0)
