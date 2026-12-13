@@ -106,3 +106,41 @@ class TestIngestDirectory:
         assert result["errors"][0]["file"].endswith("book2.md")
         # A partial success must say so rather than read like a clean run.
         assert "failed" in result["message"]
+
+    def test_the_download_landing_zone_is_not_swept_into_a_batch(
+        self, ingest, tmp_path, monkeypatch
+    ):
+        """A folder licence must not become a licence for the internet's files.
+
+        ``fetch_document`` lands documents in ``Knowledge/_incoming/`` before
+        anybody has established their licence. A batch applies ONE licence to a
+        whole folder, so sweeping that zone in would turn "this folder is
+        CC-BY" into a licence for whatever the web answered.
+        """
+        incoming = tmp_path / "Knowledge" / "_incoming"
+        incoming.mkdir(parents=True)
+        (tmp_path / "Knowledge" / "curated.md").write_text("# Curated\n")
+        (incoming / "downloaded.md").write_text("# Downloaded\n")
+
+        called = []
+
+        def fake(ref, corpus, **kw):
+            called.append(ref)
+            return json.dumps({"status": "indexed", "book_id": "x", "chunks": 1})
+
+        monkeypatch.setattr(ingest, "knowledge_base___ingest_from_root", fake)
+        result = json.loads(
+            ingest.knowledge_base___ingest_directory(
+                root=str(tmp_path / "Knowledge"),
+                corpus="probe",
+                license="CC-BY-4.0",
+                license_url="https://example.org/licence",
+            )
+        )
+
+        assert [Path(c).name for c in called] == ["curated.md"]
+        assert result["processed"] == 1
+        assert result["skipped"] == 1
+        assert any(
+            "landing zone" in (e.get("reason") or "") for e in result["errors"]
+        ), result["errors"]

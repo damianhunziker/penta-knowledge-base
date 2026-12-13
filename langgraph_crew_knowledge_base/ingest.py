@@ -31,6 +31,10 @@ _FRONTMATTER_RE = re.compile(
     re.DOTALL
 )
 
+#: The download landing zone (``Knowledge/_incoming``). A batch ingest refuses
+#: to sweep it into a folder-wide licence; see ``knowledge_base___ingest_directory``.
+INCOMING_MARKER = "Knowledge/_incoming/"
+
 
 def parse_frontmatter(content: str) -> Dict[str, Any]:
     """
@@ -930,6 +934,21 @@ def knowledge_base___ingest_directory(
 
         if ext not in ('.md', '.pdf', '.epub'):
             skipped.append({"file": file_root_ref, "reason": f"unsupported type {ext}"})
+            continue
+
+        # A batch applies ONE licence to a whole folder. The download landing
+        # zone holds documents whose licence nobody has established yet, so
+        # sweeping it into a licensed batch would turn "this folder is CC-BY"
+        # into a licence for whatever the internet answered. Those files are
+        # installed one at a time, after their own licence is settled.
+        if INCOMING_MARKER in file_root_ref.replace("\\", "/"):
+            skipped.append({
+                "file": file_root_ref,
+                "reason": (
+                    "in the download landing zone — a downloaded document is "
+                    "installed individually once its licence is verified"
+                ),
+            })
             continue
 
         ingest_result = json.loads(

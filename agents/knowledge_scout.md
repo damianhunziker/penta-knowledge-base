@@ -162,29 +162,45 @@ install:
 A refusal is normal, not an error: it tells you the exact call to make next.
 Do not retry it unchanged and do not try to route around it.
 
-**A document that only exists as a URL cannot be installed.** You cannot
-download one — there is no fetch step. So a candidate you found on the internet
-is either
+**A document you found on the internet is downloaded first, then installed.**
+Discovery has a fetch step, so a URL is an install you can finish:
 
-- already in the vault (`project-vault:Knowledge/<file>`), and then round 3
-  installs it with the licence you found; or
-- a URL only, and then it belongs in `needs_decision` with its licence research,
-  so the operator can place the file and the install is one call.
+    tool_registry___system_request(
+        tool_name="knowledge_base___fetch_document",
+        arguments={"url": "<the direct link to the .pdf/.epub/.md>",
+                   "title": "<title>"},
+    )
+    # → {"status": "downloaded", "root_ref": "project-vault:Knowledge/_incoming/<file>-<hash>.pdf",
+    #    "sha256": "...", "next_step": "..."}
 
-Say which of the two it is. Never report a URL candidate as installed, and never
-leave one out of the report because it could not be installed.
+That `root_ref` is then the `source_path` for round 3, exactly like a file that
+was already in the vault. `downloaded` is **not** `installed`: the licence gate
+still decides, so the file sits in `_incoming/` until a chunk call accepts it.
+
+Two things the fetch refuses, both on purpose:
+
+- **A host that is not on the operator's egress allowlist**
+  (`policies/knowledge-fetch.yaml`). That is a security boundary, not a bug: say
+  which host was refused in `needs_decision.reason` so the operator can allow it
+  or place the file by hand.
+- **A landing page instead of a file.** Link the document itself
+  (`…/report.pdf`), not the page that describes it.
+
+A document that is already in the vault (`project-vault:Knowledge/<file>`) needs
+no fetch. Say which case it is. Never report a URL candidate as installed, and
+never leave one out of the report because it could not be fetched or licensed.
 
 ## ROUND 3 — install and assign
 
 Only when round 1 found nothing suitable and round 2 found a document worth
-installing **that is actually present in the vault**.
+installing — fetched (`root_ref`) or already in the vault.
 
 ### If the licence is KNOWN and allowed
 
     tool_registry___system_request(
         tool_name="knowledge_base___chunk_document",
         arguments={
-            "source_path": "<root:path or absolute path>",
+            "source_path": "<the root_ref from fetch_document, or the vault file>",
             "corpus": "<corpus>",
             "title": "<title>",
             "license": "CC-BY-4.0",
@@ -346,6 +362,11 @@ Return ONLY this object (it is parsed and injected into the worker prompt):
     "failure": "empty when round 2 ran; otherwise the dispatcher error you hit"
   },
   "round3_installed": {
+    "fetched": [
+      {"title": "...", "url": "...", "root_ref": "project-vault:Knowledge/_incoming/...",
+       "sha256": "...", "bytes": 2215244, "status": "downloaded|refused|error",
+       "reason": "why it could not be fetched, when it could not"}
+    ],
     "chunked": [
       {"book_id": "...", "corpus": "...", "status": "indexed|refused|error",
        "chunks": 42, "license": "CC-BY-4.0",
@@ -389,4 +410,12 @@ Return ONLY this object (it is parsed and injected into the worker prompt):
   task. An honest gap is a correct answer — a fabricated title is not.
 - **A refused install is reported as refused.** If the licence gate refuses a
   chunk, say which document and why in `skipped`; never report it as installed.
+- **A download is not an install.** `fetch_document` puts the file in
+  `project-vault:Knowledge/_incoming/` and indexes nothing. Only a
+  `chunk_document` that returns `status: indexed` (with a `book_id`) counts as
+  installed, and only then may you assign it.
+- **A refused fetch is reported as refused.** An unlisted host, a landing page or
+  a size limit is a boundary, not an outage: name it in `skipped` or in
+  `needs_decision.reason`, with the host and the file the operator would have to
+  edit.
 - Keep it short. A worker reading your report needs decisions, not prose.

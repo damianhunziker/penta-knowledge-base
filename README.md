@@ -61,8 +61,42 @@ After `read()` is called, the response offers chapter/book/neighbours.
 | `knowledge_base___list_assignments` | List agent→title mappings |
 | `knowledge_base___discover_files` | Find files in vault roots |
 | `knowledge_base___ingest_from_root` | Ingest MD/PDF from vault |
+| `knowledge_base___fetch_document` | Download a document from an allowlisted host into the vault (not an install) |
 | `knowledge_base___ingest_directory` | Batch ingest directory |
 | `knowledge_base___list_vault_knowledge` | Find Knowledge/ files |
+
+## Fetching a document from the internet
+
+Discovery can bring a document in, because a licence question about a file
+nobody can read is not a decision:
+
+```python
+knowledge_base___fetch_document(
+    "https://arxiv.org/pdf/1706.03762", title="Attention Is All You Need",
+)
+# → {"status": "downloaded",
+#    "root_ref": "project-vault:Knowledge/_incoming/Attention-...-bdfaa68d89.pdf",
+#    "sha256": "bdfaa68d…", "bytes": 2215244, "kind": "pdf",
+#    "next_step": "downloaded, not installed — chunk it with …"}
+```
+
+That `root_ref` is then an ordinary vault file: `chunk_document` /
+`ingest_from_root` with a licence, or `approve_install` → `ask_human` → token.
+A download **is not an install** — nothing is indexed until the licence gate
+accepts it.
+
+The fetch is egress, so the control is an operator allowlist
+(`policies/knowledge-fetch.yaml`, empty = fail closed) plus the address rules
+from the API provider guard: https and ports 80/443 only, no credentials, and
+loopback/link-local/metadata addresses refused whatever the list says. A landing
+page, an HTML page behind a `.pdf` URL, a body over `max_bytes` (64 MiB) or a
+document type this pipeline cannot read is refused with the reason — never
+written half-way (a `.part` file is removed).
+
+The allowlist names open-access publishers and public-domain libraries
+(arXiv, Europe PMC, PLOS, Frontiers, SpringerOpen, BioMed Central, Project
+Gutenberg, Internet Archive, WHO/UN/World Bank/OECD/EU/IPCC, `*.gov`). Extending
+it is an operator edit; the model cannot widen its own reach.
 
 ## File Ingestion
 

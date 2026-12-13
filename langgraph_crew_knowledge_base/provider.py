@@ -151,6 +151,9 @@ class KnowledgeBaseProvider:
             knowledge_base___ingest_directory,
             knowledge_base___list_vault_knowledge,
         )
+        from langgraph_crew_knowledge_base.fetch import (
+            knowledge_base___fetch_document,
+        )
         from langchain_core.tools import tool
         
         # Wrap each function as a LangChain tool
@@ -176,6 +179,7 @@ class KnowledgeBaseProvider:
             # Catalog
             knowledge_base___get_catalog,
             # File ingestion
+            knowledge_base___fetch_document,
             knowledge_base___discover_files,
             knowledge_base___ingest_from_root,
             knowledge_base___ingest_directory,

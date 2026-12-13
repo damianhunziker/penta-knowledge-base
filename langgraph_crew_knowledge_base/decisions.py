@@ -31,9 +31,13 @@ continue) cannot install anything either.
 
 What it will not do
 -------------------
-It does not download. A candidate that exists only as a URL is asked about and
-its answer recorded; the report then says the file still has to be placed in the
-vault, and why. Pretending to install it would be a silent fallback.
+It does not install anything a human did not approve. The one thing it *does*
+do on its own is the download: a candidate that only exists as a URL is fetched
+from a host the operator allowlisted (``policies/knowledge-fetch.yaml``) into
+``project-vault:Knowledge/_incoming/``, and **that** file is what the question
+names and what the approval is bound to. A download is egress, not a licence, so
+a refused host or a refused file leaves the decision open **with the reason** —
+it never becomes an install.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -54,6 +58,10 @@ APPROVAL_TOOL = "knowledge_base___approve_install"
 #: Where a document that is not in the vault yet has to be placed, for the
 #: report to name (`project-vault:Knowledge/<file>`).
 DEFAULT_VAULT_HINT = "project-vault:Knowledge/"
+
+#: The egress policy that decides which hosts a download may reach. Named in a
+#: refusal so the operator knows which file to edit.
+FETCH_POLICY_HINT = "policies/knowledge-fetch.yaml"
 
 #: Last-resort corpus label when neither the candidate nor the report names one.
 #: A document needs one: an empty label makes its ``kb_ref`` unreadable.
@@ -211,6 +219,68 @@ def _approval_args(decision: OpenDecision) -> Dict[str, Any]:
         "license_url": decision.license_url,
         "reason": decision.reason or "licence unclear — reported by discovery",
     }
+
+
+def _fetch(decision: OpenDecision) -> Tuple[Optional[OpenDecision], str, Dict[str, Any]]:
+    """Bring a URL candidate into the vault. ``(decision, error, fetch_record)``.
+
+    A licence question about a document nobody can read is not a decision, so a
+    candidate that only exists as a URL is downloaded first — into
+    ``project-vault:Knowledge/_incoming/``, from a host the operator allowlisted.
+    The returned decision names the downloaded file, so the question and the
+    approval are both about something concrete.
+
+    On failure the decision is returned unchanged with the reason: an unlisted
+    host, a landing page or a size limit is a boundary, and the operator is told
+    which one.
+    """
+    if decision.installable or not decision.url:
+        return decision, "", {}
+
+    try:
+        from langgraph_crew_knowledge_base.fetch import fetch_json
+    except Exception as exc:  # noqa: BLE001 - no module, no download, reported
+        return decision, f"the fetch step is unavailable ({exc})", {}
+
+    try:
+        payload = fetch_json(decision.url, title=decision.title)
+    except Exception as exc:  # noqa: BLE001 - a fetch must not break the run
+        logger.warning(
+            "[KNOWLEDGE_DECISION] fetching %s raised %s: %s",
+            decision.url, type(exc).__name__, exc,
+        )
+        return decision, f"{type(exc).__name__}: {exc}", {}
+
+    record = {
+        "title": decision.title,
+        "url": decision.url,
+        "status": _text(payload.get("status")) or "error",
+        "root_ref": _text(payload.get("root_ref")),
+        "sha256": _text(payload.get("sha256")),
+        "bytes": payload.get("bytes"),
+        "reason": _text(payload.get("reason")),
+    }
+    if record["status"] != "downloaded":
+        logger.warning(
+            "[KNOWLEDGE_DECISION] could not fetch %s: %s",
+            decision.url, record["reason"] or record["status"],
+        )
+        return decision, record["reason"] or record["status"], record
+
+    return replace(decision, source=record["root_ref"]), "", record
+
+
+def _note_fetch(report: Dict[str, Any], record: Dict[str, Any]) -> None:
+    """Record a download in ``round3_installed.fetched`` (created when absent)."""
+    round3 = report.get("round3_installed")
+    if not isinstance(round3, dict):
+        round3 = {}
+        report["round3_installed"] = round3
+    fetched = round3.get("fetched")
+    if not isinstance(fetched, list):
+        fetched = []
+        round3["fetched"] = fetched
+    fetched.append(record)
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +460,8 @@ async def settle_open_decisions(
         "unanswered": 0,
         "already_asked": 0,
         "not_installable": 0,
+        "not_fetchable": 0,
+        "fetched": 0,
         "failed": 0,
         "kept": 0,
     }
@@ -428,6 +500,30 @@ async def settle_open_decisions(
             )
             summary["failed"] += 1
             continue
+
+        # A licence question about a document nobody can read is not a decision.
+        # A candidate that only exists as a URL is fetched first — allowlisted
+        # hosts only — so the human is asked about a file the install can use.
+        decision, fetch_error, fetch_record = _fetch(decision)
+        if fetch_record:
+            _note_fetch(report, fetch_record)
+        if fetch_error:
+            summary["not_fetchable"] += 1
+            still_open.append(
+                {
+                    **item,
+                    "asked": False,
+                    "detail": (
+                        f"not downloaded: {fetch_error} — an operator can allow "
+                        f"the host in {FETCH_POLICY_HINT} or place the file under "
+                        f"{DEFAULT_VAULT_HINT}; nothing was asked, because the "
+                        "install could not run either way"
+                    ),
+                }
+            )
+            continue
+        if fetch_record:
+            summary["fetched"] += 1
 
         args = _approval_args(decision)
         try:

@@ -521,6 +521,16 @@ class KnowledgeDiscoveryNode(NodeAgent):
                     # A document the operator approved after the scout answered
                     # did enter the corpus: the line must not read like a no-op.
                     detail += f" · ✅ {by_human} installed on operator approval"
+                fetched = int(
+                    len(
+                        ((report.get("round3_installed") or {}).get("fetched"))
+                        or []
+                    )
+                )
+                if fetched:
+                    # Downloading is the step that makes a web candidate usable;
+                    # it is not an install, so it gets its own marker.
+                    detail += f" · ⬇️ {fetched} downloaded (not yet indexed)"
                 if decisions:
                     # Never hide an open human decision behind a zero candidate
                     # count: this line is the one place the operator looks.

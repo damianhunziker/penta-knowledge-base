@@ -120,8 +120,11 @@ class TestRoundTwoCannotBeSkipped:
         assert "unknown tool" in PROMPT
 
     def test_a_url_only_candidate_is_not_reported_as_installed(self):
-        assert "only exists as a URL cannot be installed" in PROMPT
-        assert "project-vault:Knowledge/" in PROMPT
+        """The fetch step exists, so a URL is installable — but not installed."""
+        assert "knowledge_base___fetch_document" in PROMPT
+        assert "downloaded` is **not** `installed" in PROMPT
+        assert "project-vault:Knowledge/_incoming/" in PROMPT
+        assert "policies/knowledge-fetch.yaml" in PROMPT
 
 
 class TestASilentWebRoundIsNotAnEmptyOne:

@@ -1,0 +1,79 @@
+# Document downloads for the knowledge corpus.
+#
+# Fetching a document from the internet is an EGRESS decision, so the control is
+# this allowlist — not the model's judgement and not a per-file question. The
+# same shape as policies/tyk-providers.yaml: an empty list means "nothing can be
+# fetched", and adding a host is an operator edit.
+#
+# A download lands in project-vault:Knowledge/_incoming/ and is NOT indexed.
+# The licence gate in policies/knowledge-install.yaml still decides whether it
+# may be chunked, so a listed host never becomes a licence.
+spec_version: 1
+kind: policy
+metadata:
+  id: knowledge-fetch
+  version: 1.0.0
+  description: >-
+    Egress allowlist for knowledge document downloads. Open-access publishers
+    and public-domain libraries only. https only, web ports only, no
+    credentials, 64 MiB cap, PDF/EPUB/markdown/plain text (sniffed, not
+    trusted from the header). Loopback, link-local and the metadata service are
+    blocked whatever this list says.
+
+fetch:
+  # Exact hosts or "*.example.com" patterns. Anything else is refused with the
+  # name of this file, so the model can report it instead of guessing.
+  allowed_hosts:
+    # Open-access scholarly
+    - arxiv.org
+    - "*.arxiv.org"
+    - europepmc.org
+    - "*.europepmc.org"
+    - "*.ncbi.nlm.nih.gov"
+    - "*.plos.org"
+    - "*.frontiersin.org"
+    - "*.springeropen.com"
+    - "*.biomedcentral.com"
+    # Public-domain books
+    - gutenberg.org
+    - "*.gutenberg.org"
+    - archive.org
+    - "*.archive.org"
+    # Institutional / intergovernmental reports
+    - "*.who.int"
+    - "*.un.org"
+    - "*.worldbank.org"
+    - "*.oecd.org"
+    - "*.europa.eu"
+    - "*.ipcc.ch"
+    - "*.gov"
+
+  # https only: an http document link is either a redirect or a mistake.
+  allow_http: false
+
+  # A report or a book, not a disk image.
+  max_bytes: 67108864          # 64 MiB
+  timeout_s: 60
+  max_redirects: 3
+
+  # Where a download lands before the licence gate sees it.
+  dest_prefix: "project-vault:Knowledge/_incoming"
+
+  # Check what the name resolves to (defence in depth for wildcard patterns).
+  resolve_dns: true
+
+  # The host's egress proxy answers every public name from 198.18.0.0/15, so an
+  # allowlisted host legitimately resolves into a benchmark range. Loopback,
+  # link-local and the metadata service stay blocked regardless.
+  allow_private_for_allowlisted: true
+
+  allowed_content_types:
+    - application/pdf
+    - application/epub+zip
+    - text/markdown
+    - text/plain
+    - application/octet-stream   # many .md/.pdf hosts send this; the bytes decide
+
+# No policy rule: this list is read by langgraph_crew_knowledge_base.fetch
+# (`fetch:` block). Declared empty so the spec catalog parses the file.
+rules: []

@@ -93,9 +93,12 @@ def _settle(report, ask, **kwargs):
 
 class TestTheHumanIsAsked:
 
-    def test_an_unasked_decision_is_put_to_the_human(self):
+    def test_an_unasked_decision_is_put_to_the_human(self, tmp_path):
         seen = []
-        report = _report(_url_only())
+        document = tmp_path / "paper.md"
+        document.write_text("# Paper\n", encoding="utf-8")
+        # A file in the vault plus the URL it came from: the question names both.
+        report = _report({**_url_only(), "source": str(document)})
 
         summary = _settle(report, _asker(["nein"], seen=seen))
 
@@ -104,6 +107,7 @@ class TestTheHumanIsAsked:
         question, context = seen[0]
         assert "Paywalled Paper" in question
         assert "https://example.org/paper.pdf" in question
+        assert str(document) in question
         assert "nein" in question, "the human is told how to say no"
         assert context["type"] == "knowledge_licence_decision"
 
@@ -332,7 +336,9 @@ class TestNothingInstallsWithoutAHuman:
             raise AssertionError("a document that is not here cannot install")
 
         monkeypatch.setattr(decisions, "_install", boom)
-        report = _report(_url_only())
+        report = _report(
+            {"title": "Planned Paper", "source": "project-vault:Knowledge/gone.pdf"}
+        )
 
         summary = _settle(report, _asker(["ja, CC-BY-4.0"]))
 
@@ -363,13 +369,142 @@ class TestNothingInstallsWithoutAHuman:
 
 
 # ---------------------------------------------------------------------------
+# A URL candidate is downloaded first, then decided
+# ---------------------------------------------------------------------------
+
+class TestAUrlCandidateIsFetchedFirst:
+    """A licence question about a document nobody can read is not a decision."""
+
+    def test_an_installable_decision_is_not_fetched(self, tmp_path):
+        document = tmp_path / "paper.md"
+        document.write_text("# Paper\n", encoding="utf-8")
+        decision = decisions.view_of(
+            {"title": "Paper", "source": str(document), "url": "https://x/y.pdf"}
+        )
+
+        same, error, record = decisions._fetch(decision)
+
+        assert same is decision
+        assert error == "" and record == {}
+
+    def test_a_download_names_the_file_the_approval_is_bound_to(
+        self, tmp_path, monkeypatch
+    ):
+        document = tmp_path / "paper.md"
+        document.write_text("# Paper\n", encoding="utf-8")
+        from langgraph_crew_knowledge_base import fetch as fetch_module
+
+        monkeypatch.setattr(
+            fetch_module, "fetch_json",
+            lambda url, title="": {
+                "status": "downloaded", "root_ref": str(document),
+                "sha256": "abc", "bytes": 9, "url": url,
+            },
+        )
+
+        decision, error, record = decisions._fetch(
+            decisions.view_of(_url_only())
+        )
+
+        assert error == ""
+        assert decision.source == str(document)
+        assert decision.installable is True
+        assert record["status"] == "downloaded"
+        assert record["root_ref"] == str(document)
+
+    def test_an_unlisted_host_is_reported_and_nothing_is_asked(
+        self, monkeypatch
+    ):
+        """The egress allowlist is the control; a refusal is not a question."""
+        seen = []
+        report = _report(_url_only())
+
+        summary = _settle(report, _asker(["ja"], seen=seen))
+
+        assert summary["asked"] == 0
+        assert summary["not_fetchable"] == 1
+        assert seen == [], "asking about a document nobody can install is noise"
+        entry = report["round2_web"]["needs_decision"][0]
+        assert entry["asked"] is False
+        assert "not downloaded" in entry["detail"]
+        assert "not on the fetch allowlist" in entry["detail"]
+        assert "policies/knowledge-fetch.yaml" in entry["detail"]
+
+    def test_a_download_then_a_yes_installs_the_downloaded_file(
+        self, tmp_path, monkeypatch
+    ):
+        document = tmp_path / "paper.md"
+        document.write_text("# Paper\n\nBody.\n", encoding="utf-8")
+        from langgraph_crew_knowledge_base import fetch as fetch_module
+
+        monkeypatch.setattr(
+            fetch_module, "fetch_json",
+            lambda url, title="": {
+                "status": "downloaded", "root_ref": str(document),
+                "sha256": "abc", "bytes": 9,
+            },
+        )
+        captured = {}
+
+        def fake_install(decision, *, license, license_url, approval_id):
+            captured["source"] = decision.source
+            captured["license"] = license
+            return {
+                "status": "indexed", "book_id": "fetched-paper", "chunks": 2,
+                "license": license, "license_authority": "human-approval",
+            }
+
+        monkeypatch.setattr(decisions, "_install", fake_install)
+        monkeypatch.setattr(decisions, "_assign", lambda *a, **k: "assigned")
+
+        report = _report(_url_only())
+        summary = _settle(
+            report, _asker(["ja, CC-BY-4.0"]), agent="worker", corpus="academic"
+        )
+
+        assert summary["fetched"] == 1
+        assert summary["installed"] == 1
+        assert captured["source"] == str(document)
+        assert captured["license"] == "CC-BY-4.0"
+        assert report["round3_installed"]["fetched"][0]["status"] == "downloaded"
+        chunked = report["round3_installed"]["chunked"]
+        assert chunked and chunked[0]["book_id"] == "fetched-paper"
+
+    def test_a_declined_download_is_never_installed(self, tmp_path, monkeypatch):
+        document = tmp_path / "paper.md"
+        document.write_text("# Paper\n", encoding="utf-8")
+        from langgraph_crew_knowledge_base import fetch as fetch_module
+
+        monkeypatch.setattr(
+            fetch_module, "fetch_json",
+            lambda url, title="": {
+                "status": "downloaded", "root_ref": str(document),
+                "sha256": "abc", "bytes": 9,
+            },
+        )
+
+        def boom(*a, **k):
+            raise AssertionError("a declined document must not install")
+
+        monkeypatch.setattr(decisions, "_install", boom)
+        report = _report(_url_only())
+
+        summary = _settle(report, _asker(["nein"]))
+
+        assert summary["declined"] == 1
+        assert summary["installed"] == 0
+
+
+# ---------------------------------------------------------------------------
 # The report says what the escalation did
 # ---------------------------------------------------------------------------
 
 class TestTheEscalationIsVisible:
 
-    def test_the_summary_is_recorded_on_the_report(self):
-        report = _report(_url_only())
+    def test_the_summary_is_recorded_on_the_report(self, tmp_path):
+        document = tmp_path / "paper.md"
+        document.write_text("# Paper\n", encoding="utf-8")
+        report = _report({"title": "Paper", "source": str(document)})
         _settle(report, _asker(["nein"]))
 
         assert report["_meta"]["decisions"]["asked"] == 1

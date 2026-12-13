@@ -58,6 +58,7 @@ book + the sections that do exist) — it never answers with a placeholder.
 | `recommend_titles` | Get suggestions by topic |
 | `approve_install` | Ask a human to approve installing one document (policy-gated) |
 | `ingest_from_root` | Add MD/PDF from vault — **needs a verified licence** |
+| `fetch_document` | Download a document from an allowlisted host (not an install) |
 | `assign_to_agent` | Give agent access to titles (store only) |
 | `grant_access` | Give access AND declare it at the chosen scope |
 | `access_matrix` | Show who may read what, and at which scope |
@@ -170,5 +171,26 @@ Whatever the scout leaves unsettled the run asks the operator itself, after the
 scout answers (`langgraph_crew_knowledge_base/decisions.py`) — the same routine,
 one question per candidate. `ja` installs and assigns; `nein`, no answer or a
 HITL timeout installs nothing and stays in `needs_decision` with the answer that
-was given. A candidate that exists only as a URL is asked about but not
-installed: put it in `project-vault:Knowledge/` first.
+was given.
+
+## Fetching a document from the internet
+
+A web candidate is downloaded before it is decided, so the question is about a
+file the install can actually use:
+
+```python
+tool_registry___system_request(tool_name="knowledge_base___fetch_document",
+                              arguments={"url": "https://arxiv.org/pdf/1706.03762",
+                                         "title": "Attention Is All You Need"})
+# → {"status": "downloaded",
+#    "root_ref": "project-vault:Knowledge/_incoming/Attention-...-bdfaa68d89.pdf",
+#    "sha256": "...", "next_step": "..."}
+```
+
+Then install that `root_ref` exactly like any vault file. A download is **not**
+an install: the file lands in `Knowledge/_incoming/` and the licence gate still
+decides. It is not free-form egress either — only hosts on the operator's
+allowlist (`policies/knowledge-fetch.yaml`) are fetched, https and ports 80/443
+only, no credentials, and loopback/link-local/metadata addresses are refused
+whatever the list says. A refused host names the file to edit; the model cannot
+widen its own reach.
