@@ -217,6 +217,37 @@ decision that is still unasked to the operator itself
 the title, the source, the licence and where it was looked for. It is the same
 routine, not a second gate:
 
+**And before that: it installs what the scout found and did not install.**
+A report full of papers that answer the task and an empty corpus was the handoff
+defect — discovery "researched" and then passed the task on, and the worker
+(correctly) installed nothing. Now every candidate in `round2_web.candidates` that
+the report does not show as installed is handled between the runs, from the
+report alone:
+
+* **allowlisted licence + the URL that states it** → fetched
+  (`knowledge_base___fetch_document`) and chunked through the ordinary gate, with
+  `license_authority: allowlist`. No question: nothing is left to decide.
+* **anything else** (unknown licence, no URL, a licence not on the allowlist) →
+  the open-decision path below, which asks the human.
+
+The console line then says `✅ N installed from the web before the worker`, the
+summary says it in a sentence, and the worker is told the documents are in the
+corpus. A candidate whose host is not on the fetch allowlist is reported with the
+reason instead (`asked: false`) — asking a human about a document the run could
+not download either would be noise.
+
+The only way the scout can keep a candidate out is a **`reason_code`** under
+`round3_installed.skipped` — `duplicate`, `paywalled`, `wrong_document` or
+`out_of_scope` — and the count is printed (`⏭️ N rejected by the scout (reason
+given)`). Free text does not disable a candidate, because the report that
+motivated this work said:
+
+> "Installing papers into the corpus would duplicate what the worker will already
+> access via web search."
+
+That is a sentence, not a disqualifier, and it is how a run reported twelve
+papers and installed none.
+
 ```
 approvals.record_pending()   the exact call a "yes" releases
 ask_human                     the operator, with the full context

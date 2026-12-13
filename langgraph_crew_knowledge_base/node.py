@@ -476,6 +476,21 @@ class KnowledgeDiscoveryNode(NodeAgent):
                     f" The operator approved {by_human} document(s) after the "
                     "run; they are installed and assigned."
                 )
+            by_run = int((findings.get("decisions") or {}).get("auto_installed") or 0)
+            if by_run:
+                # The candidates the scout found were downloaded and chunked
+                # between the runs — the material the worker needs, before it
+                # starts. Reporting only the operator's installs hid this.
+                summary += (
+                    f" {by_run} document(s) the scout found were downloaded and "
+                    "added to the corpus before the worker started."
+                )
+            by_scout = int((findings.get("decisions") or {}).get("skipped_by_scout") or 0)
+            if by_scout:
+                summary += (
+                    f" {by_scout} candidate(s) were rejected by the scout for a "
+                    "stated reason (already held, paywalled, wrong document)."
+                )
             if decisions:
                 # An open decision is a result the operator must act on. Counting
                 # only `candidates` let a run with four unresolved licences
@@ -521,20 +536,32 @@ class KnowledgeDiscoveryNode(NodeAgent):
                     # A document the operator approved after the scout answered
                     # did enter the corpus: the line must not read like a no-op.
                     detail += f" · ✅ {by_human} installed on operator approval"
+                by_run = int((findings.get("decisions") or {}).get("auto_installed") or 0)
+                if by_run:
+                    # The scout found them, the run installed them between the
+                    # runs. This is the line the operator reads.
+                    detail += f" · ✅ {by_run} installed from the web before the worker"
                 fetched = int(
                     len(
                         ((report.get("round3_installed") or {}).get("fetched"))
                         or []
                     )
                 )
-                if fetched:
-                    # Downloading is the step that makes a web candidate usable;
-                    # it is not an install, so it gets its own marker.
-                    detail += f" · ⬇️ {fetched} downloaded (not yet indexed)"
+                if fetched > by_run:
+                    # A download that was not installed is not an install.
+                    detail += f" · ⬇️ {fetched - by_run} downloaded (not yet indexed)"
                 if decisions:
                     # Never hide an open human decision behind a zero candidate
                     # count: this line is the one place the operator looks.
                     detail += f" · ⚠️ {decisions} decision(s) awaiting a human"
+                by_scout = int(
+                    (findings.get("decisions") or {}).get("skipped_by_scout") or 0
+                )
+                if by_scout:
+                    # The scout can leave a candidate out only with a reason code
+                    # (duplicate, paywall, wrong document). Counted so a rejected
+                    # candidate is a visible decision, not a missing one.
+                    detail += f" · ⏭️ {by_scout} rejected by the scout (reason given)"
                 if findings.get("web_failure"):
                     # A silent web round used to look like a successful empty
                     # one. Say that the search never produced evidence.

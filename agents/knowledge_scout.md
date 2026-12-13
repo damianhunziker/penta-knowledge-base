@@ -195,6 +195,13 @@ never leave one out of the report because it could not be fetched or licensed.
 Only when round 1 found nothing suitable and round 2 found a document worth
 installing — fetched (`root_ref`) or already in the vault.
 
+**Do not hand the material on and hope.** "The worker will find it on the web
+anyway" is the one reason that is never true: the worker cannot install anything
+(searching the web is not reading a book for six hours), so a candidate you leave
+uninstalled is material the task does not have. If it answers the task, fetch it
+and install it. Whatever is still uninstalled when you answer, the run installs
+after you — from the report alone, so list every candidate with its licence.
+
 ### If the licence is KNOWN and allowed
 
     tool_registry___system_request(
@@ -377,7 +384,8 @@ Return ONLY this object (it is parsed and injected into the worker prompt):
        "customer": "...", "project": "...", "why": "..."}
     ],
     "skipped": [
-      {"title": "...", "reason": "licence not verified | not in the vault"}
+      {"title": "...", "reason_code": "duplicate|paywalled|wrong_document|out_of_scope",
+       "reason": "one sentence naming the evidence (the book_id it duplicates, the paywall you hit)"}
     ]
   },
   "answer_for_worker": "3-5 sentences: what is available, what to read first, what is missing"
@@ -418,4 +426,15 @@ Return ONLY this object (it is parsed and injected into the worker prompt):
   a size limit is a boundary, not an outage: name it in `skipped` or in
   `needs_decision.reason`, with the host and the file the operator would have to
   edit.
+- **Never skip a candidate because the worker could search the web.** The worker
+  cannot install anything, and "I found twelve papers and installed none" is a
+  corpus that is empty when the task starts. Even a candidate you do not install
+  yourself must be listed with its `license` and `license_url` — the run installs
+  from your report after you answer.
+- **`skipped` needs a `reason_code`.** `duplicate` (name the `book_id` it
+  duplicates), `paywalled`, `wrong_document` or `out_of_scope`. That is the only
+  way to keep the run from installing a candidate: a free-text reason never
+  disables one, because "the material is already on the web" is a sentence, not
+  a disqualifier. An unknown licence is **not** a skip — it is a
+  `needs_decision`.
 - Keep it short. A worker reading your report needs decisions, not prose.

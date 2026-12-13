@@ -160,6 +160,40 @@ class TestOperatorSeesTheDecision:
         # Nothing is still open, so the open-decision line must not appear.
         assert "awaiting a human" not in out
 
+    def test_the_candidates_the_run_installed_are_reported(
+        self, node, stub_scout, capsys
+    ):
+        """Twelve candidates and an empty corpus was the handoff defect.
+
+        The run now downloads and chunks the allowlisted ones between the runs;
+        a console line that says "0 assignment(s)" and nothing else would hide
+        exactly that.
+        """
+        stub_scout(decisions_meta={"candidates": 3, "auto_installed": 2})
+
+        command = asyncio.run(node.execute(_state()))
+        out = _plain(capsys.readouterr().out)
+        summary = command.update["messages"][-1].content
+
+        assert "2 installed from the web before the" in out
+        assert "2 document(s) the scout found were downloaded" in summary
+
+    def test_a_candidate_the_scout_rejected_is_counted(self, node, stub_scout, capsys):
+        """A rejected candidate is a decision, not a gap.
+
+        The scout may only leave a candidate out with a reason code, so the run
+        reports that count — otherwise "0 installed" reads like the web round
+        found nothing, when in fact it found something and said no.
+        """
+        stub_scout(decisions_meta={"skipped_by_scout": 1})
+
+        command = asyncio.run(node.execute(_state()))
+        out = _plain(capsys.readouterr().out)
+        summary = command.update["messages"][-1].content
+
+        assert "1 rejected by the scout" in out
+        assert "1 candidate(s) were rejected by the scout" in summary
+
 
 class TestHandoff:
     """The registered `flow` provider must report, not merge nothing."""
@@ -247,3 +281,42 @@ class TestHandoff:
         message = command.update["messages"][-1].content
         assert "Discovery did not complete" in message
         assert "no runtime" in message
+
+
+class TestTheWorkerIsToldWhatChanged:
+    """The answer the worker receives must mention the material it now has.
+
+    ``answer_for_worker`` is written by the scout before the run installs
+    anything, so a run that downloaded three papers and chunked them into the
+    corpus would hand over "the corpus is empty" — and the worker would go and
+    search the web for what is already indexed.
+    """
+
+    def test_an_automatic_install_is_named_in_the_answer(self):
+        from langgraph_crew_knowledge_base.discovery import _with_settled_note
+
+        note = _with_settled_note(
+            "nothing in the corpus.", {"round2_web": {"needs_decision": []}},
+            {"auto_installed": 3},
+        )
+
+        assert "3 document(s) the scout found were downloaded" in note
+        assert "search the corpus" in note
+        # The scout's own finding survives: this is a note, not a replacement.
+        assert note.startswith("nothing in the corpus.")
+
+    def test_a_download_that_was_not_installed_is_not_called_installed(self):
+        from langgraph_crew_knowledge_base.discovery import _with_settled_note
+
+        note = _with_settled_note(
+            "answer", {"round2_web": {"needs_decision": []}},
+            {"auto_installed": 0, "not_fetchable": 2},
+        )
+
+        assert "downloaded" not in note, "a refused fetch is not material"
+        assert note == "answer"
+
+    def test_an_untouched_run_leaves_the_answer_alone(self):
+        from langgraph_crew_knowledge_base.discovery import _with_settled_note
+
+        assert _with_settled_note("answer", {}, {}) == "answer"

@@ -126,6 +126,25 @@ class TestRoundTwoCannotBeSkipped:
         assert "project-vault:Knowledge/_incoming/" in PROMPT
         assert "policies/knowledge-fetch.yaml" in PROMPT
 
+    def test_skipping_a_candidate_needs_a_reason_code(self):
+        """The exact report that emptied the corpus.
+
+        ``round3_installed.skipped`` said "installing papers would duplicate what
+        the worker will already access via web search" — a sentence, not a
+        disqualifier. A candidate may now only be left out for a coded reason,
+        and the prompt must list the codes the run understands.
+        """
+        from langgraph_crew_knowledge_base.decisions import SKIP_REASON_CODES
+
+        flat = " ".join(PROMPT.split())
+        assert "`reason_code`" in flat
+        for code in SKIP_REASON_CODES:
+            assert code in flat, f"the prompt must name the code {code!r}"
+        assert "free-text reason never disables" in flat
+
+    def test_the_worker_is_never_the_reason_to_skip_a_candidate(self):
+        assert "Never skip a candidate because the worker could search the web" in PROMPT
+
 
 class TestASilentWebRoundIsNotAnEmptyOne:
     """The runtime half: an evidence-free round must say so in the report."""

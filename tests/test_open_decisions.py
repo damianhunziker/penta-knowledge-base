@@ -658,3 +658,220 @@ class TestCandidateView:
     def test_a_report_that_names_no_corpus_gets_the_fallback(self):
         assert decisions.corpus_from_report(_report()) == ""
         assert decisions.FALLBACK_CORPUS == "general"
+
+
+# ---------------------------------------------------------------------------
+# The candidates the scout found are installed between the runs
+# ---------------------------------------------------------------------------
+
+def _candidate(**overrides) -> dict:
+    item = {
+        "title": "Nanofluidic Iontronics",
+        "source_url": "https://example.org/iontronics.pdf",
+        "license": "CC-BY-4.0",
+        "license_url": "https://example.org/licence",
+        "relevance": 0.9,
+        "reason": "covers nanofluidic transistors",
+    }
+    item.update(overrides)
+    return item
+
+
+def _with_candidates(*candidates, decision_items=()):
+    report = _report(*decision_items)
+    report["round2_web"]["candidates"] = list(candidates)
+    return report
+
+
+class TestCandidatesAreInstalledBetweenRuns:
+    """A report full of papers and an empty corpus was the handoff defect."""
+
+    def _stub_fetch(self, monkeypatch, tmp_path, name="paper.md"):
+        from langgraph_crew_knowledge_base import fetch as fetch_module
+
+        document = tmp_path / name
+        document.write_text("# Paper\n\nBody.\n", encoding="utf-8")
+        monkeypatch.setattr(
+            fetch_module, "fetch_json",
+            lambda url, title="": {
+                "status": "downloaded", "root_ref": str(document),
+                "sha256": "abc", "bytes": 12,
+            },
+        )
+        return document
+
+    def test_a_candidate_with_an_allowlisted_licence_installs_without_asking(
+        self, tmp_path, monkeypatch
+    ):
+        document = self._stub_fetch(monkeypatch, tmp_path)
+        captured = {}
+
+        def fake_install(decision, *, license, license_url, approval_id):
+            captured.update(
+                source=decision.source, license=license,
+                license_url=license_url, approval_id=approval_id,
+            )
+            return {
+                "status": "indexed", "book_id": "iontronics", "chunks": 7,
+                "license": license, "license_authority": "allowlist",
+            }
+
+        monkeypatch.setattr(decisions, "_install", fake_install)
+        monkeypatch.setattr(decisions, "_assign", lambda *a, **k: "assigned")
+        seen = []
+        report = _with_candidates(_candidate())
+
+        summary = _settle(report, _asker(["ja"], seen=seen), agent="worker")
+
+        assert seen == [], "an allowlisted licence needs no human"
+        assert summary["candidates"] == 1
+        assert summary["auto_installed"] == 1
+        assert summary["installed"] == 0
+        assert captured["source"] == str(document)
+        assert captured["license"] == "CC-BY-4.0"
+        assert captured["approval_id"] == "", "no token: the allowlist decided"
+        chunked = report["round3_installed"]["chunked"]
+        assert chunked[0]["book_id"] == "iontronics"
+        assert chunked[0]["license_authority"] == "allowlist"
+        assert chunked[0]["assignment"] == "assigned"
+        assert report["round3_installed"]["fetched"][0]["status"] == "downloaded"
+
+    def test_an_unknown_licence_still_goes_to_the_human(self, tmp_path, monkeypatch):
+        self._stub_fetch(monkeypatch, tmp_path)
+        monkeypatch.setattr(decisions, "_install", lambda *a, **k: {"status": "indexed", "book_id": "x"})
+        monkeypatch.setattr(decisions, "_assign", lambda *a, **k: "assigned")
+        seen = []
+        report = _with_candidates(_candidate(license="", license_url=""))
+
+        summary = _settle(report, _asker(["nein"], seen=seen))
+
+        assert len(seen) == 1, "an unclear licence is a human decision"
+        assert summary["auto_installed"] == 0
+        assert summary["declined"] == 1
+
+    def test_a_licence_without_its_url_is_not_auto_installed(self, monkeypatch):
+        """The gate does not trust a claim it cannot substantiate."""
+        from langgraph_crew_knowledge_base import licences
+
+        decision = decisions.view_of(_candidate(license_url=""))
+        assert licences.is_verified(decision.license) is True
+        assert decisions._auto_installable(decision) is False
+
+    def test_a_candidate_already_installed_by_the_scout_is_skipped(self, monkeypatch):
+        report = _with_candidates(_candidate())
+        report["round3_installed"]["chunked"] = [
+            {"title": "Nanofluidic Iontronics", "status": "indexed", "book_id": "n"}
+        ]
+        assert decisions.candidate_decisions(report) == []
+
+    def test_a_candidate_the_scout_also_put_to_the_human_is_not_duplicated(
+        self, monkeypatch
+    ):
+        report = _with_candidates(
+            _candidate(), decision_items=[{"title": "Nanofluidic Iontronics"}]
+        )
+        assert decisions.candidate_decisions(report) == []
+
+    def test_a_candidate_from_a_landing_page_is_not_auto_installed(
+        self, monkeypatch
+    ):
+        from langgraph_crew_knowledge_base import fetch as fetch_module
+
+        monkeypatch.setattr(
+            fetch_module, "fetch_json",
+            lambda url, title="": {
+                "status": "refused",
+                "reason": "host 'example.org' is not on the fetch allowlist",
+            },
+        )
+        seen = []
+        report = _with_candidates(_candidate())
+
+        summary = _settle(report, _asker(["ja"], seen=seen))
+
+        assert seen == [], "asking about a document nobody can install is noise"
+        assert summary["not_fetchable"] == 1
+        entry = report["round2_web"]["needs_decision"][0]
+        assert entry["asked"] is False
+        assert "not on the fetch allowlist" in entry["detail"]
+        assert entry["title"] == "Nanofluidic Iontronics"
+
+    def test_a_failed_install_is_reported_not_swallowed(self, tmp_path, monkeypatch):
+        self._stub_fetch(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            decisions, "_install",
+            lambda *a, **k: {"status": "error", "error": "no readable text"},
+        )
+        monkeypatch.setattr(decisions, "_assign", lambda *a, **k: "assigned")
+        report = _with_candidates(_candidate())
+
+        summary = _settle(report, _asker([]))
+
+        assert summary["auto_installed"] == 0
+        assert summary["failed"] == 1
+        entry = report["round2_web"]["needs_decision"][0]
+        assert "no readable text" in entry["detail"]
+
+    def test_the_candidate_pass_is_not_part_of_the_asked_count(self, tmp_path, monkeypatch):
+        self._stub_fetch(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            decisions, "_install",
+            lambda *a, **k: {"status": "indexed", "book_id": "x", "chunks": 1},
+        )
+        monkeypatch.setattr(decisions, "_assign", lambda *a, **k: "")
+        report = _with_candidates(_candidate())
+
+        summary = _settle(report, _asker([]))
+
+        assert summary["asked"] == 0
+        assert summary["auto_installed"] == 1
+        assert report["_meta"]["decisions"]["auto_installed"] == 1
+
+
+class TestTheOneEscapeHatchNeedsAReasonCode:
+    """A candidate may be left out, but only for a stated disqualifier.
+
+    The scout's real report said, under ``round3_installed.skipped``:
+
+        "The worker task requires extensive web research … Installing papers
+         into the corpus would duplicate what the worker will already access."
+
+    That sentence reads like a reason and is exactly how twelve papers and an
+    empty corpus happen. So free text no longer disables a candidate; only a
+    ``reason_code`` from ``SKIP_REASON_CODES`` does, and the count is reported.
+    """
+
+    def _report_with_skip(self, reason="the worker will search the web anyway", code=None):
+        report = _with_candidates(_candidate())
+        entry = {"title": "Nanofluidic Iontronics", "reason": reason}
+        if code:
+            entry["reason_code"] = code
+        report["round3_installed"]["skipped"] = [entry]
+        return report
+
+    def test_a_free_text_reason_does_not_disable_a_candidate(self):
+        report = self._report_with_skip()
+
+        found = decisions.candidate_decisions(report)
+
+        assert [d.title for d in found] == ["Nanofluidic Iontronics"]
+
+    def test_a_reason_code_does(self):
+        for code in decisions.SKIP_REASON_CODES:
+            report = self._report_with_skip(code=code)
+            assert decisions.candidate_decisions(report) == [], code
+
+    def test_an_unknown_code_is_not_a_disqualifier(self):
+        report = self._report_with_skip(code="worker-will-find-it")
+
+        assert len(decisions.candidate_decisions(report)) == 1
+
+    def test_the_count_is_reported(self, monkeypatch):
+        monkeypatch.setattr(decisions, "_install", lambda *a, **k: {})
+        report = self._report_with_skip(code="duplicate")
+
+        summary = _settle(report, _asker([]))
+
+        assert summary["candidates"] == 0
+        assert summary["skipped_by_scout"] == 1
+        assert report["_meta"]["decisions"]["skipped_by_scout"] == 1

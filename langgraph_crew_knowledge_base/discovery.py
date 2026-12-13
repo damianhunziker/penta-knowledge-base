@@ -246,8 +246,14 @@ def _with_settled_note(
 ) -> str:
     """Add what the human decided after the scout answered, or nothing."""
     installed = settled.get("installed", 0)
+    auto = settled.get("auto_installed", 0)
     open_now = len((report.get("round2_web") or {}).get("needs_decision") or [])
     parts: List[str] = []
+    if auto:
+        parts.append(
+            f"{auto} document(s) the scout found were downloaded and added to "
+            "the corpus before you started — search the corpus for them."
+        )
     if installed:
         parts.append(
             f"After the run the operator approved {installed} document(s); they "

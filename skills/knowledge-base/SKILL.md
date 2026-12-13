@@ -173,6 +173,18 @@ one question per candidate. `ja` installs and assigns; `nein`, no answer or a
 HITL timeout installs nothing and stays in `needs_decision` with the answer that
 was given.
 
+**The candidates the scout found but did not install are installed between the
+runs**, from the report alone: an allowlisted licence plus the URL that states it
+is fetched and chunked without a question (`license_authority: allowlist`), and
+anything unclear goes to the human. That is the step that used to be missing —
+discovery reported twelve papers, handed the task on, and the corpus stayed
+empty.
+
+A candidate may only be left out with a `reason_code` under
+`round3_installed.skipped` — `duplicate`, `paywalled`, `wrong_document`,
+`out_of_scope`. Free text never disables one: "the worker will find it on the web"
+is how twelve papers became an empty corpus.
+
 ## Fetching a document from the internet
 
 A web candidate is downloaded before it is decided, so the question is about a

@@ -284,6 +284,161 @@ def _note_fetch(report: Dict[str, Any], record: Dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Candidates the scout found and did not install
+# ---------------------------------------------------------------------------
+
+def _norm(text: Any) -> str:
+    return " ".join(str(text or "").split()).lower()
+
+
+def _already_installed(report: Dict[str, Any]) -> set:
+    """Titles/ids the report says are already in the corpus.
+
+    A candidate that shows up under ``round3_installed.chunked`` was installed
+    by the scout and must not be installed a second time.
+    """
+    round3 = report.get("round3_installed")
+    done = set()
+    if isinstance(round3, dict):
+        for entry in round3.get("chunked") or []:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("status") or "").strip().lower() not in ("indexed", "ok"):
+                continue
+            for key in ("title", "book_id"):
+                if _norm(entry.get(key)):
+                    done.add(_norm(entry[key]))
+    return done
+
+
+#: Reasons the scout may use to say "do NOT install this candidate".
+#: An explicit code is the only way to opt a candidate out: a free-text reason
+#: cannot be trusted to mean a disqualifier — "the worker can search the web
+#: anyway" reads like a reason and is exactly the excuse that emptied the corpus.
+SKIP_REASON_CODES = ("duplicate", "paywalled", "wrong_document", "out_of_scope")
+
+
+def _explicit_skips(report: Dict[str, Any]) -> Dict[str, str]:
+    """Candidates the scout deliberately rejected, keyed by title/url.
+
+    Only entries that name a ``reason_code`` from :data:`SKIP_REASON_CODES`
+    count. Everything else under ``round3_installed.skipped`` is advice, and a
+    candidate it does not disable is still installed by the run.
+    """
+    round3 = report.get("round3_installed")
+    if not isinstance(round3, dict):
+        return {}
+    skips: Dict[str, str] = {}
+    for entry in round3.get("skipped") or []:
+        if not isinstance(entry, dict):
+            continue
+        code = _text(entry.get("reason_code") or entry.get("skip_code"))
+        if code not in SKIP_REASON_CODES:
+            continue
+        for key in ("title", "url", "source_url"):
+            if _norm(entry.get(key)):
+                skips[_norm(entry[key])] = code
+    return skips
+
+
+def candidate_decisions(
+    report: Dict[str, Any], *, corpus: str = ""
+) -> List[OpenDecision]:
+    """The web candidates the scout found but left uninstalled.
+
+    This is the step that was missing between the runs: discovery would report
+    twelve papers that answer the task, decide that "the worker will find them
+    on the web anyway", and hand the task on with an empty corpus. The worker
+    cannot install anything (the licence gate refuses it), so the material was
+    lost in the handoff.
+
+    Every candidate that the report does not already show as installed becomes a
+    decision here — installed directly when its licence is on the allowlist, put
+    to the human when it is not.
+    """
+    round2 = report.get("round2_web")
+    if not isinstance(round2, dict):
+        return []
+    candidates = round2.get("candidates")
+    if not isinstance(candidates, list):
+        return []
+
+    done = _already_installed(report)
+    rejected = set(_explicit_skips(report))
+    asked = {
+        _norm(item.get("title") or item.get("url") or item.get("source_url"))
+        for item in (round2.get("needs_decision") or [])
+        if isinstance(item, dict)
+    }
+
+    found: List[OpenDecision] = []
+    seen: set = set()
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        decision = view_of(
+            {
+                **candidate,
+                # A candidate names its link as `source_url`; the decision shape
+                # calls it `url`.
+                "url": candidate.get("url") or candidate.get("source_url"),
+            },
+            corpus=corpus,
+        )
+        keys = {_norm(decision.title), _norm(decision.url)}
+        if not (keys - {""}):
+            continue
+        if keys & done or keys & asked or keys & rejected or keys & seen:
+            # ``rejected`` is the ONE escape hatch, and it needs a reason code (a
+            # duplicate, a paywall, the wrong document). A free-text reason does
+            # not disable a candidate: "the worker will search the web anyway"
+            # is a sentence, not a disqualifier.
+            continue
+        seen |= keys
+        found.append(decision)
+    return found
+
+
+def _auto_installable(decision: OpenDecision) -> bool:
+    """True when the licence settles it without a human.
+
+    Same rule the write path applies: an allowlisted licence **and** the URL
+    that states it (``knowledge_base___ingest_from_root`` refuses a claim it
+    cannot substantiate).
+    """
+    from langgraph_crew_knowledge_base import licences
+
+    try:
+        return bool(
+            decision.license
+            and decision.license_url
+            and licences.is_verified(decision.license)
+        )
+    except Exception as exc:  # noqa: BLE001 - unknown is not installable
+        logger.warning(
+            "[KNOWLEDGE_DECISION] cannot check the licence of %s (%s) — a human "
+            "decides", decision.label, exc,
+        )
+        return False
+
+
+def _item_of(decision: OpenDecision, **extra: Any) -> Dict[str, Any]:
+    """A ``needs_decision`` entry for a decision this module constructed."""
+    item = {
+        "title": decision.title,
+        "url": decision.url or None,
+        "source": decision.source or None,
+        "license": decision.license,
+        "license_url": decision.license_url,
+        "reason": decision.reason,
+        "asked": False,
+        "from": "web_candidate",
+    }
+    item.update({k: v for k, v in extra.items() if v})
+    return {k: v for k, v in item.items() if v is not None}
+
+
+# ---------------------------------------------------------------------------
 # The two steps that act
 # ---------------------------------------------------------------------------
 
@@ -435,6 +590,98 @@ def _approvals():
         return None
 
 
+def _auto_install(
+    report: Dict[str, Any],
+    decision: OpenDecision,
+    *,
+    agent: str,
+    customer: str,
+    project: str,
+    summary: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Install one candidate without asking. Returns a leftover item on failure.
+
+    Only reached for a candidate whose licence the install policy accepts, so
+    there is nothing for a human to decide — the document is fetched and
+    chunked exactly as a vault file would be.
+    """
+    decision, fetch_error, fetch_record = _fetch(decision)
+    if fetch_record:
+        _note_fetch(report, fetch_record)
+    if fetch_error:
+        summary["not_fetchable"] += 1
+        return _item_of(
+            decision,
+            detail=(
+                f"not downloaded: {fetch_error} — an operator can allow the host "
+                f"in {FETCH_POLICY_HINT} or place the file under "
+                f"{DEFAULT_VAULT_HINT}"
+            ),
+        )
+    if fetch_record:
+        summary["fetched"] += 1
+
+    payload = _install(
+        decision,
+        license=decision.license,
+        license_url=decision.license_url,
+        approval_id="",
+    )
+    status = _text(payload.get("status")) or _text(payload.get("error")) or "error"
+    book_id = _text(payload.get("book_id"))
+    record = _install_record(
+        decision, payload, license=decision.license,
+        license_url=decision.license_url, answer="", by="knowledge_discovery (allowlisted licence)",
+    )
+    _append_install(report, record)
+
+    if status != "indexed":
+        summary["failed"] += 1
+        logger.warning(
+            "[KNOWLEDGE_DECISION] automatic install of %s returned %r: %s",
+            decision.label, status, _text(payload.get("error")) or _text(payload.get("reason")),
+        )
+        return _item_of(
+            decision,
+            detail=(
+                "not installed automatically: "
+                f"{_text(payload.get('error')) or _text(payload.get('reason')) or status}"
+            ),
+        )
+
+    summary["auto_installed"] += 1
+    note = _assign(book_id, agent=agent, customer=customer, project=project)
+    if note:
+        record["assignment"] = note
+    return None
+
+
+def _install_record(
+    decision: OpenDecision,
+    payload: Dict[str, Any],
+    *,
+    license: str,
+    license_url: str,
+    answer: str,
+    by: str,
+) -> Dict[str, Any]:
+    """What ``round3_installed`` records for one install."""
+    return {
+        "title": decision.title or _text(payload.get("book_id")),
+        "book_id": _text(payload.get("book_id")),
+        "corpus": decision.corpus,
+        "source": decision.source,
+        "url": decision.url,
+        "status": _text(payload.get("status")) or _text(payload.get("error")) or "error",
+        "license": payload.get("license") or license,
+        "license_url": payload.get("license_url") or license_url,
+        "license_authority": payload.get("license_authority", ""),
+        "chunks": payload.get("chunks"),
+        "answer": answer,
+        "installed_by": by,
+    }
+
+
 async def settle_open_decisions(
     report: Dict[str, Any],
     *,
@@ -462,19 +709,64 @@ async def settle_open_decisions(
         "not_installable": 0,
         "not_fetchable": 0,
         "fetched": 0,
+        "auto_installed": 0,
+        "candidates": 0,
+        "skipped_by_scout": 0,
         "failed": 0,
         "kept": 0,
     }
 
     section = report.get("round2_web")
     items = section.get("needs_decision") if isinstance(section, dict) else None
-    if not isinstance(items, list) or not items:
-        return summary
+    if not isinstance(items, list):
+        items = []
+    items = list(items)
 
     approvals = _approvals()
     ask_fn: AskFn = ask or _default_ask
     base_corpus = _text(corpus) or corpus_from_report(report)
     still_open: List[Any] = []
+
+    # ── First: the candidates the scout found but did not install ──────
+    # A report full of papers that answer the task and an empty corpus was the
+    # handoff defect: the worker cannot install (the gate refuses it), so the
+    # material died between the runs. A candidate whose licence is on the
+    # allowlist is installed here, without a question; everything else joins
+    # the decisions below, so a human still decides it.
+    candidates = candidate_decisions(report, corpus=base_corpus)
+    summary["candidates"] = len(candidates)
+    # Candidates the scout rejected with a reason code (a duplicate, a paywall,
+    # the wrong paper). Counted so the report shows what was deliberately left
+    # out instead of quietly installing or quietly dropping it.
+    summary["skipped_by_scout"] = len(_explicit_skips(report))
+    for decision in candidates:
+        if not _auto_installable(decision):
+            items.append(_item_of(decision))
+            continue
+        leftover = _auto_install(
+            report,
+            decision,
+            agent=agent,
+            customer=customer,
+            project=project,
+            summary=summary,
+        )
+        if leftover is not None:
+            # Not asked: either the host is not allowlisted or the install
+            # failed. Both are reported with the reason, and asking a human
+            # about a document the run cannot install would be noise.
+            still_open.append(leftover)
+
+    if (
+        not items
+        and not still_open
+        and not summary["auto_installed"]
+        and not summary["skipped_by_scout"]
+    ):
+        # Nothing to ask, nothing installed and nothing deliberately rejected: an
+        # empty pass leaves no trace, so a report without a web round does not
+        # grow an empty decisions block.
+        return summary
 
     for item in items:
         if not isinstance(item, dict):
@@ -636,6 +928,11 @@ async def settle_open_decisions(
                 _settled(item, decision, answer, released=True)
             )
 
+    if not isinstance(section, dict):
+        # A report without a web round still gets a place to record what the
+        # candidate pass did, so nothing is silently dropped.
+        section = {}
+        report["round2_web"] = section
     section["needs_decision"] = still_open
     report.setdefault("_meta", {})["decisions"] = {
         **summary,
