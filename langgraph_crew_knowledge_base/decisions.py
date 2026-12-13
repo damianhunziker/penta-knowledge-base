@@ -63,6 +63,10 @@ DEFAULT_VAULT_HINT = "project-vault:Knowledge/"
 #: refusal so the operator knows which file to edit.
 FETCH_POLICY_HINT = "policies/knowledge-fetch.yaml"
 
+#: The licence policy. Named when the source states a licence that is not on the
+#: allowlist, so the operator knows which line to add.
+INSTALL_POLICY_HINT = "policies/knowledge-install.yaml"
+
 #: Last-resort corpus label when neither the candidate nor the report names one.
 #: A document needs one: an empty label makes its ``kb_ref`` unreadable.
 FALLBACK_CORPUS = "general"
@@ -163,6 +167,11 @@ def _asked(item: Dict[str, Any]) -> bool:
     return bool(answer) and not answer.startswith("no answer")
 
 
+#: Public name for :func:`_asked` — the console renderer classifies the same
+#: items and must apply the same rule.
+was_asked = _asked
+
+
 # ---------------------------------------------------------------------------
 # The question
 # ---------------------------------------------------------------------------
@@ -252,13 +261,21 @@ def _fetch(decision: OpenDecision) -> Tuple[Optional[OpenDecision], str, Dict[st
         return decision, f"{type(exc).__name__}: {exc}", {}
 
     record = {
-        "title": decision.title,
+        "title": _text(payload.get("title")) or decision.title,
         "url": decision.url,
         "status": _text(payload.get("status")) or "error",
         "root_ref": _text(payload.get("root_ref")),
         "sha256": _text(payload.get("sha256")),
         "bytes": payload.get("bytes"),
         "reason": _text(payload.get("reason")),
+        # The licence the SOURCE states (resolver), not the one a model claimed.
+        # This is what the install gate accepts and what is recorded per chunk.
+        "license": _text(payload.get("license")),
+        "license_url": _text(payload.get("license_url")),
+        "license_authority": _text(payload.get("license_authority")),
+        "doi": _text(payload.get("doi")),
+        "oa_status": _text(payload.get("oa_status")),
+        "license_note": _text(payload.get("license_note")),
     }
     if record["status"] != "downloaded":
         logger.warning(
@@ -576,6 +593,26 @@ async def _default_ask(question: str, context: Dict[str, Any]) -> str:
 # The routine
 # ---------------------------------------------------------------------------
 
+def _policy_asks_human() -> bool:
+    """Whether discovery stops to ask. Default: it does not.
+
+    An unattended run that blocks on a question installs nothing and reports
+    "awaiting a human" — which is how a report full of papers and an empty
+    corpus were produced. The licence gate still decides what may be installed;
+    this switch only decides whether "undecided" becomes a question or a note.
+    """
+    try:
+        from langgraph_crew_knowledge_base import licences
+
+        return bool(licences.load_install_policy().ask_human)
+    except Exception as exc:  # noqa: BLE001 - an unreadable policy does not ask
+        logger.warning(
+            "[KNOWLEDGE_DECISION] cannot read the licence policy (%s) — "
+            "discovery will not ask", exc,
+        )
+        return False
+
+
 def _approvals():
     """The approvals store, or ``None`` when it is unavailable (fail closed)."""
     try:
@@ -590,6 +627,19 @@ def _approvals():
         return None
 
 
+def _carries_doi(decision: OpenDecision) -> bool:
+    """True when the candidate names a DOI, so the source can state a licence.
+
+    A scout's ``"license": "CC-BY-4.0"`` is a claim; the register entry behind
+    the DOI is the authority. That is worth a lookup even when the claim looks
+    unusable — it was wrong twice in one real report (``cc-by-nc`` claimed as
+    ``cc-by-4.0``, and a closed paper claimed as open access).
+    """
+    from langgraph_crew_knowledge_base.fetch import doi_of
+
+    return bool(doi_of(decision.url) or doi_of(decision.license_url))
+
+
 def _auto_install(
     report: Dict[str, Any],
     decision: OpenDecision,
@@ -599,12 +649,15 @@ def _auto_install(
     project: str,
     summary: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
-    """Install one candidate without asking. Returns a leftover item on failure.
+    """Fetch and install one candidate without asking. Leftover item on failure.
 
-    Only reached for a candidate whose licence the install policy accepts, so
-    there is nothing for a human to decide — the document is fetched and
-    chunked exactly as a vault file would be.
+    The licence used is the one the SOURCE states (the open-access register),
+    not the one the scout claimed: the gate must not accept a model's memory.
+    When the source states no usable licence, nothing is installed — and that
+    is reported with the licence it did find, never turned into a question.
     """
+    from langgraph_crew_knowledge_base import licences
+
     decision, fetch_error, fetch_record = _fetch(decision)
     if fetch_record:
         _note_fetch(report, fetch_record)
@@ -612,6 +665,7 @@ def _auto_install(
         summary["not_fetchable"] += 1
         return _item_of(
             decision,
+            reason="not downloaded",
             detail=(
                 f"not downloaded: {fetch_error} — an operator can allow the host "
                 f"in {FETCH_POLICY_HINT} or place the file under "
@@ -621,19 +675,52 @@ def _auto_install(
     if fetch_record:
         summary["fetched"] += 1
 
+    record = fetch_record or {}
+    license = record.get("license") or decision.license
+    license_url = record.get("license_url") or decision.license_url
+    authority = record.get("license_authority") or ""
+    if not authority and decision.license:
+        # No register answered: the licence is the scout's claim. The gate still
+        # has to accept it, and the install record says where it came from — an
+        # unverifiable claim must never look like a verified one.
+        authority = "candidate-claim (no source to verify it)"
+
+    if not license or not licences.is_verified(license):
+        # The register answered and its answer is not installable. Saying so is
+        # the whole point: "12 candidates, 0 installed" must never be silent.
+        summary["not_installable"] += 1
+        if record.get("doi") or record.get("oa_status"):
+            summary["not_open_access"] += 1
+        return _item_of(
+            decision,
+            license=license,
+            license_url=license_url,
+            reason="licence not verified",
+            detail=(
+                f"downloaded, not installed: the source states "
+                f"{license or 'no licence'}"
+                + (f" (open access: {record.get('oa_status')})"
+                   if record.get("oa_status") else "")
+                + f" — not on the verified allowlist in "
+                f"{INSTALL_POLICY_HINT}; the file is under "
+                f"{record.get('root_ref') or DEFAULT_VAULT_HINT}"
+            ),
+        )
+
     payload = _install(
         decision,
-        license=decision.license,
-        license_url=decision.license_url,
+        license=license,
+        license_url=license_url,
         approval_id="",
     )
     status = _text(payload.get("status")) or _text(payload.get("error")) or "error"
     book_id = _text(payload.get("book_id"))
-    record = _install_record(
-        decision, payload, license=decision.license,
-        license_url=decision.license_url, answer="", by="knowledge_discovery (allowlisted licence)",
+    install_record = _install_record(
+        decision, payload, license=license,
+        license_url=license_url, answer="",
+        by=f"knowledge_discovery (licence: {authority or 'allowlist'})",
     )
-    _append_install(report, record)
+    _append_install(report, install_record)
 
     if status != "indexed":
         summary["failed"] += 1
@@ -652,7 +739,7 @@ def _auto_install(
     summary["auto_installed"] += 1
     note = _assign(book_id, agent=agent, customer=customer, project=project)
     if note:
-        record["assignment"] = note
+        install_record["assignment"] = note
     return None
 
 
@@ -686,17 +773,23 @@ async def settle_open_decisions(
     report: Dict[str, Any],
     *,
     ask: Optional[AskFn] = None,
+    ask_human: Optional[bool] = None,
     agent: str = "",
     customer: str = "",
     project: str = "",
     corpus: str = "",
 ) -> Dict[str, Any]:
-    """Ask the human about every still-open licence decision, then act on it.
+    """Install what the run can, and record what it could not.
+
+    Discovery runs unattended: it does **not** stop to ask. A licence the source
+    states and the policy accepts is installed; anything else is recorded with
+    the reason (`asked: false`) so the operator sees it afterwards, instead of a
+    run that blocks on a question nobody is watching. ``ask_human=True`` (or
+    ``install.ask_human: true`` in ``policies/knowledge-install.yaml``) restores
+    the interactive question for callers that have a human at the prompt.
 
     Mutates ``report`` in place: an installed candidate leaves
-    ``round2_web.needs_decision`` and appears in ``round3_installed``; a declined
-    or unanswered one stays, carrying ``asked: true`` and the answer that was
-    actually given.
+    ``round2_web.needs_decision`` and appears in ``round3_installed``.
 
     Returns a summary, also stored under ``report["_meta"]["decisions"]``.
     """
@@ -707,6 +800,7 @@ async def settle_open_decisions(
         "unanswered": 0,
         "already_asked": 0,
         "not_installable": 0,
+        "not_open_access": 0,
         "not_fetchable": 0,
         "fetched": 0,
         "auto_installed": 0,
@@ -740,8 +834,22 @@ async def settle_open_decisions(
     # out instead of quietly installing or quietly dropping it.
     summary["skipped_by_scout"] = len(_explicit_skips(report))
     for decision in candidates:
-        if not _auto_installable(decision):
-            items.append(_item_of(decision))
+        if not _auto_installable(decision) and not _carries_doi(decision):
+            # Neither a licence the policy accepts nor a DOI that could state a
+            # better one: nothing to download, nothing to check. Recorded, not
+            # asked — the scout's own wording cannot lower the gate. The count is
+            # made where the item is written, so it is not doubled here.
+            items.append(
+                _item_of(
+                    decision,
+                    reason="licence not verified",
+                    detail=(
+                        "not installed: no licence on the candidate and no DOI to "
+                        f"check it against — add the licence to "
+                        f"{INSTALL_POLICY_HINT} to install it automatically"
+                    ),
+                )
+            )
             continue
         leftover = _auto_install(
             report,
@@ -767,6 +875,39 @@ async def settle_open_decisions(
         # empty pass leaves no trace, so a report without a web round does not
         # grow an empty decisions block.
         return summary
+
+    # ── Does this run ask at all? ──────────────────────────────────────
+    # Discovery is unattended: a question nobody answers is worse than a
+    # recorded "not installed, because …". ``install.ask_human: true`` in the
+    # licence policy (or an explicit ``ask_human=True``) turns the question
+    # back on for a caller that does have a human at the prompt.
+    if ask_human is None:
+        ask_human = _policy_asks_human()
+
+    if not ask_human:
+        for item in items:
+            if not isinstance(item, dict):
+                still_open.append(item)
+                summary["kept"] += 1
+                continue
+            if _asked(item):
+                # The scout asked before it answered; keep what it was told.
+                still_open.append(item)
+                summary["already_asked"] += 1
+                continue
+            still_open.append(
+                {
+                    **item,
+                    "asked": False,
+                    "detail": item.get("detail") or (
+                        "not installed: no licence the policy accepts, and this "
+                        "run does not ask. Add it to "
+                        f"{INSTALL_POLICY_HINT} or install it by hand."
+                    ),
+                }
+            )
+            summary["not_installable"] += 1
+        return _finish(report, still_open, summary, section)
 
     for item in items:
         if not isinstance(item, dict):
@@ -928,15 +1069,33 @@ async def settle_open_decisions(
                 _settled(item, decision, answer, released=True)
             )
 
+    return _finish(report, still_open, summary, section)
+
+
+def _finish(
+    report: Dict[str, Any],
+    still_open: List[Any],
+    summary: Dict[str, Any],
+    section: Any,
+) -> Dict[str, Any]:
+    """Write what stayed open back into the report. ``summary`` (same object)."""
     if not isinstance(section, dict):
         # A report without a web round still gets a place to record what the
         # candidate pass did, so nothing is silently dropped.
         section = {}
         report["round2_web"] = section
     section["needs_decision"] = still_open
+    # Two different situations must not print the same line: a question the
+    # operator has to answer, and a document the run could not install. The
+    # console used to call both "decision(s) awaiting a human".
+    summary["awaiting"] = sum(
+        1 for item in still_open
+        if isinstance(item, dict) and _asked(item)
+    )
+    summary["blocked"] = len(still_open) - summary["awaiting"]
     report.setdefault("_meta", {})["decisions"] = {
         **summary,
-        "source": "policy+ask_human",
+        "source": "policy+ask_human" if summary["asked"] else "policy (unattended)",
     }
     return summary
 

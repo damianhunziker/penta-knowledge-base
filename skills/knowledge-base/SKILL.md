@@ -163,22 +163,31 @@ x-penta:
 Planner sets `requires_knowledge_discovery: true` → discovery node runs.
 
 One scout, two rounds, one JSON report: it searches the corpus, researches the
-gap on the web, then installs and assigns. An unclear licence is settled through
-the install policy (`approve_install` is refused → `ask_human` → the released
-call returns a one-shot `approval_id` → the install redeems it).
+gap on the web, then installs and assigns.
 
-Whatever the scout leaves unsettled the run asks the operator itself, after the
-scout answers (`langgraph_crew_knowledge_base/decisions.py`) — the same routine,
-one question per candidate. `ja` installs and assigns; `nein`, no answer or a
-HITL timeout installs nothing and stays in `needs_decision` with the answer that
-was given.
+**Discovery does not ask.** The run is unattended — a question nobody answers
+installs nothing, and asking a customer about a licence is asking the wrong
+person anyway. The uncertainty is resolved by the *source*, not by a human:
 
-**The candidates the scout found but did not install are installed between the
-runs**, from the report alone: an allowlisted licence plus the URL that states it
-is fetched and chunked without a question (`license_authority: allowlist`), and
-anything unclear goes to the human. That is the step that used to be missing —
-discovery reported twelve papers, handed the task on, and the corpus stayed
-empty.
+- **The licence comes from the register.** A DOI is resolved through OpenAlex,
+  which reports `open_access.is_oa`, `oa_status` and the licence the depositor
+  registered. A scout's `"license": "CC-BY-4.0"` is a claim; in one real report
+  two papers claiming CC-BY were `cc-by-nc` and one was closed. The gate uses the
+  register, and records `license_authority: openalex` per chunk.
+- **Anything the gate will not take is recorded, not asked**: `needs_decision`
+  with `asked: false`, the licence the source states, and the reason. The console
+  reports the two counts separately (`⚠️ N waiting for a human` vs
+  `⛔ N not installed`).
+- `approve_install` → `ask_human` → one-shot `approval_id` still exists for a
+  **person at a prompt** (operator, interactive session). It is not part of a
+  discovery run. `install.ask_human: true` in `policies/knowledge-install.yaml`
+  turns the question back on for such a caller.
+
+Whatever the scout leaves uninstalled is installed **between the runs**, from the
+report alone: the candidate is fetched, the licence is resolved, the file is
+chunked, and the book is assigned to the agent at **project** scope. That is the
+step that used to be missing — discovery reported twelve papers, handed the task
+on, and the corpus stayed empty.
 
 A candidate may only be left out with a `reason_code` under
 `round3_installed.skipped` — `duplicate`, `paywalled`, `wrong_document`,
@@ -192,16 +201,33 @@ file the install can actually use:
 
 ```python
 tool_registry___system_request(tool_name="knowledge_base___fetch_document",
-                              arguments={"url": "https://arxiv.org/pdf/1706.03762",
+                              arguments={"url": "https://doi.org/10.1073/pnas.2320242121",
                                          "title": "Attention Is All You Need"})
-# → {"status": "downloaded",
+# → {"status": "downloaded", "kind": "pdf|text",
 #    "root_ref": "project-vault:Knowledge/_incoming/Attention-...-bdfaa68d89.pdf",
-#    "sha256": "...", "next_step": "..."}
+#    "license": "cc-by", "license_url": "https://creativecommons.org/licenses/by/4.0/",
+#    "license_authority": "openalex", "doi": "10.1073/…", "next_step": "..."}
 ```
 
-Then install that `root_ref` exactly like any vault file. A download is **not**
-an install: the file lands in `Knowledge/_incoming/` and the licence gate still
-decides. It is not free-form egress either — only hosts on the operator's
+**A DOI is the best input.** It is not a document — `doi.org` answers with the
+publisher's landing page, and that is often a 403 or a browser challenge. The
+fetch resolves it and tries, in this order:
+
+1. every open-access PDF the register knows (`locations[].pdf_url`,
+   `best_oa_location`);
+2. the deposited full text (`europepmc.org` REST, JATS XML → markdown) — the
+   answer when the PMC PDF link serves a challenge page;
+3. the operator's crawler (`crawl4ai`, `fetch.crawl4ai` in the policy) for a page
+   only a browser can read. The allowlist still applies, before the crawl *and*
+   to the URL the crawler ends on.
+
+Only a PDF or a real markdown body is stored; a challenge page, a 403 and an
+empty render are named refusals, each with its host. `is_oa: false` is refused
+outright: there is no legal copy to take.
+
+Then install that `root_ref` exactly like any vault file, passing the `license` +
+`license_url` the fetch returned. A download is **not** an install: the file
+lands in `Knowledge/_incoming/` and the licence gate still decides. It is not free-form egress either — only hosts on the operator's
 allowlist (`policies/knowledge-fetch.yaml`) are fetched, https and ports 80/443
 only, no credentials, and loopback/link-local/metadata addresses are refused
 whatever the list says. A refused host names the file to edit; the model cannot

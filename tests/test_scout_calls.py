@@ -121,10 +121,30 @@ class TestRoundTwoCannotBeSkipped:
 
     def test_a_url_only_candidate_is_not_reported_as_installed(self):
         """The fetch step exists, so a URL is installable — but not installed."""
+        flat = " ".join(PROMPT.split())
         assert "knowledge_base___fetch_document" in PROMPT
-        assert "downloaded` is **not** `installed" in PROMPT
+        assert '`status: "downloaded"` and `status: "error"/"refused"` are' in flat
         assert "project-vault:Knowledge/_incoming/" in PROMPT
         assert "policies/knowledge-fetch.yaml" in PROMPT
+
+    def test_the_scout_installs_without_asking_the_customer(self):
+        """The run is unattended: a licence question installs nothing.
+
+        One real report put twelve candidates, an empty corpus and "12 decision(s)
+        awaiting a human" in one line. The scout's job is to install what the
+        source licenses and to record the rest with its reason — not to ask a
+        customer who cannot answer a licence question anyway.
+        """
+        flat = " ".join(PROMPT.split())
+
+        assert "do not call `workspace___ask_human` about a licence" in flat
+        assert "unattended" in flat
+        # The automatic path, with the licence the fetch returned.
+        assert "license_authority" in flat
+        assert "the licence the SOURCE states" in flat
+        assert "asked: false" in flat
+        # And the manual approval path is explicitly NOT for a discovery run.
+        assert "exist for a **person at a prompt**" in flat
 
     def test_skipping_a_candidate_needs_a_reason_code(self):
         """The exact report that emptied the corpus.

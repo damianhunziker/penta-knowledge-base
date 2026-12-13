@@ -320,3 +320,108 @@ class TestTheWorkerIsToldWhatChanged:
         from langgraph_crew_knowledge_base.discovery import _with_settled_note
 
         assert _with_settled_note("answer", {}, {}) == "answer"
+
+
+class TestTheCountersDescribeWhatHappened:
+    """A refused download is not a download, an unanswered item is not a question.
+
+    The real report behind this test printed
+
+        0 corpus title(s) · 12 web candidate(s) · 0 assignment(s) · 5720 chunk(s)
+        searched · ⬇️ 12 downloaded (not yet indexed) · ⚠️ 12 decision(s) awaiting a human
+
+    and installed nothing. All twelve URLs had been refused by the egress
+    allowlist (`doi.org`, `science.org`, `pnas.org`, …), so the "download" count
+    described twelve refusals, and nobody had been asked anything — the run just
+    kept `asked: false` items. Both counters now say what they measure.
+    """
+
+    REFUSED = {
+        "title": "Liu 2024",
+        "url": "https://doi.org/10.1126/sciadv.adj7867",
+        "status": "refused",
+        "reason": "host 'doi.org' is not on the fetch allowlist",
+    }
+    DOWNLOADED = {
+        "title": "Kamsma 2024",
+        "url": "https://arxiv.org/pdf/2309.11438",
+        "status": "downloaded",
+        "root_ref": "project-vault:Knowledge/_incoming/kamsma.pdf",
+        "license": "cc-by",
+    }
+
+    def _report_with(self, statuses, decisions=0):
+        report = _report(
+            decisions=[
+                {"title": f"Paper {i}", "url": "https://doi.org/10.1/x",
+                 "asked": False, "reason": "licence not verified"}
+                for i in range(decisions)
+            ],
+        )
+        report["round2_web"]["candidates"] = [{"title": "c"} for _ in statuses]
+        report["round3_installed"]["fetched"] = [
+            {**self.DOWNLOADED, "status": status} for status in statuses
+        ]
+        report["_meta"] = {
+            "decisions": {
+                "candidates": len(statuses),
+                "auto_installed": 0,
+                "awaiting": 0,
+                "blocked": decisions,
+                "source": "policy (unattended)",
+            }
+        }
+        return report
+
+    def _render(self, node, monkeypatch, report):
+        import langgraph_crew_knowledge_base.discovery as discovery
+
+        async def fake_run(task, state, *, agent=None, timeout_s=None):
+            return report
+
+        monkeypatch.setattr(discovery, "run_discovery", fake_run)
+        asyncio.run(node.execute(_state()))
+
+    def test_twelve_refusals_are_not_twelve_downloads(
+        self, node, monkeypatch, capsys
+    ):
+        self._render(
+            node, monkeypatch,
+            self._report_with(["refused"] * 12, decisions=12),
+        )
+        out = _plain(capsys.readouterr().out)
+
+        assert "downloaded" not in out, "nothing was downloaded, so it must not say so"
+        assert "12 not downloadable" in out
+        # Nobody was asked: calling these "awaiting a human" was the second lie.
+        assert "awaiting a human" not in out
+        assert "12 not installed (licence not verified)" in out
+
+    def test_a_real_download_is_counted_and_a_refusal_kept_apart(
+        self, node, monkeypatch, capsys
+    ):
+        self._render(
+            node, monkeypatch,
+            self._report_with(["downloaded", "refused", "refused"], decisions=2),
+        )
+        out = _plain(capsys.readouterr().out)
+
+        assert "⬇️ 1 downloaded (not yet indexed)" in out
+        assert "2 not downloadable" in out
+
+    def test_an_old_report_without_counts_still_classifies_the_items(
+        self, node, monkeypatch, capsys
+    ):
+        """A report written before the split carries no counts — derive them."""
+        report = _report(
+            decisions=[
+                {"title": "A", "asked": True, "answer": "nein"},
+                {"title": "B", "asked": False},
+            ],
+        )
+        report["round2_web"]["candidates"] = [{"title": "c"}, {"title": "c"}]
+        self._render(node, monkeypatch, report)
+        out = _plain(capsys.readouterr().out)
+
+        assert "1 decision(s) awaiting a human" in out
+        assert "1 not installed (licence not verified)" in out

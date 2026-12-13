@@ -144,47 +144,65 @@ phrasings, in English and German. A round reported with `queries: []` and
 `candidates: []` reads as "nobody looked", and that is what the operator will
 conclude.
 
-**Licence is a hard gate, and it has teeth.** The corpus refuses a document
-without a verified licence, so a licence you cannot name is a licence you cannot
-install:
+**Licence is a hard gate, and the SOURCE states it — not you.** You do not
+decide the licence and you do not ask the customer about it. A DOI resolves to
+the registered deposit, and the register names the licence (`cc-by`,
+`cc-by-nc`, `cc0`, `closed`, …). That answer is the authority; yours is a guess
+with a 2024 memory. Pass the DOI and let the download read it:
 
-    ✅ CC-BY, CC-BY-SA, CC0, MIT, Apache-2.0, public domain  → install directly
-    ❌ All rights reserved, "for personal use only", paywalled → never propose
-    ❓ Unknown → THE HUMAN DECIDES, IN THIS RUN (see round 3)
+    ✅ cc-by, cc-by-sa, cc0, mit, apache-2.0, public domain → installed automatically
+    ❌ cc-by-nc, cc-by-nd, all rights reserved, closed      → not installed, recorded
+    ❓ no licence the source states                          → recorded, not asked
 
-**Never install a document into the corpus without one of these two:**
+So: **do not call `workspace___ask_human` about a licence, and do not wait for a
+customer.** The run is unattended. A candidate the gate will not take is written
+into `needs_decision` with `asked: false` and the licence the source states — the
+operator reads it afterwards. That record is the correct outcome; a question is
+not.
 
-1. `license` + `license_url` (where the licence is stated) — the tool checks
-   them against the verified allowlist; or
-2. an `approval_id` token from `knowledge_base___approve_install`, which a
-   human had to confirm.
+**Install without asking (this is the default):**
 
-A refusal is normal, not an error: it tells you the exact call to make next.
-Do not retry it unchanged and do not try to route around it.
+1. `license` + `license_url` that the source states (the fetch returns both), or
+2. nothing at all — then the fetch/gate will refuse it and say why.
+
+A refusal is normal, not an error: it names the exact reason and the file the
+operator would have to edit. Do not retry it unchanged, do not route around it,
+and do not turn it into a question.
 
 **A document you found on the internet is downloaded first, then installed.**
-Discovery has a fetch step, so a URL is an install you can finish:
+Discovery has a fetch step, so a DOI (or a URL) is an install you can finish:
 
     tool_registry___system_request(
         tool_name="knowledge_base___fetch_document",
-        arguments={"url": "<the direct link to the .pdf/.epub/.md>",
+        arguments={"url": "https://doi.org/10.1073/pnas.2320242121",
                    "title": "<title>"},
     )
-    # → {"status": "downloaded", "root_ref": "project-vault:Knowledge/_incoming/<file>-<hash>.pdf",
-    #    "sha256": "...", "next_step": "..."}
+    # → {"status": "downloaded", "kind": "pdf|text",
+    #    "root_ref": "project-vault:Knowledge/_incoming/<file>-<hash>.(pdf|md)",
+    #    "license": "cc-by", "license_url": "https://creativecommons.org/…",
+    #    "license_authority": "openalex", "doi": "10.1073/…", "next_step": "..."}
 
-That `root_ref` is then the `source_path` for round 3, exactly like a file that
-was already in the vault. `downloaded` is **not** `installed`: the licence gate
-still decides, so the file sits in `_incoming/` until a chunk call accepts it.
+**A DOI is the best input, not a landing page.** The fetch does the work you
+would otherwise get wrong: it asks the open-access register what the DOI is,
+takes the licence from there, then tries every PDF the register knows, then the
+deposited full text (Europe PMC XML, converted to markdown), then the operator's
+crawler for a page that only a browser can read. Give it the DOI from the
+paper's own page or the catalogue and read `license` + `license_authority` out
+of the answer — that is the licence to pass on, never one you infer from the
+journal.
 
-Two things the fetch refuses, both on purpose:
+`status: "downloaded"` and `status: "error"/"refused"` are different things:
+the first gives you a `root_ref`, the second gives you a reason. When it is an
+error, the reason names every attempt (`pmc.ncbi.nlm.nih.gov: answered with an
+HTML page`, `www.science.org: HTTP 403`, `crawler: …`). Put that reason in
+`needs_decision.reason` verbatim-ish — it is the operator's instruction.
+
+What the fetch refuses, on purpose:
 
 - **A host that is not on the operator's egress allowlist**
-  (`policies/knowledge-fetch.yaml`). That is a security boundary, not a bug: say
-  which host was refused in `needs_decision.reason` so the operator can allow it
-  or place the file by hand.
-- **A landing page instead of a file.** Link the document itself
-  (`…/report.pdf`), not the page that describes it.
+  (`policies/knowledge-fetch.yaml`). Security boundary, not a bug: name the host.
+- **A work the register says is not open access (`is_oa: false`).** There is no
+  legal copy; that is a `skipped` with `reason_code: paywalled`, never a retry.
 
 A document that is already in the vault (`project-vault:Knowledge/<file>`) needs
 no fetch. Say which case it is. Never report a URL candidate as installed, and
@@ -215,80 +233,40 @@ after you — from the report alone, so list every candidate with its licence.
         },
     )
 
-### If the licence is UNCLEAR — ask the human, now, in this run
+### Use the licence the FETCH returned, not your own
 
-Do **not** defer this to the report. A human is reachable in this run, and the
-approval call is guarded by a policy: it is refused until a human answered for
-that **exact** call. So the order matters — attempt it first, then ask once.
-
-**Step 1 — attempt the approval call.** It is blocked on purpose. That is the
-call the policy registers as pending, and the call the human's answer releases:
-
-    tool_registry___system_request(
-        tool_name="knowledge_base___approve_install",
-        arguments={
-            "source": "<the SAME source_path you will chunk>",
-            "title": "<title>",
-            "license": "<the licence you believe applies, or ''>",
-            "license_url": "<where it is stated, or ''>",
-            "reason": "<why this task needs it>",
-        },
-    )
-    # → ⛔ refused: ask the human, then retry THIS SAME call
-
-**Step 2 — ask, once, and ask precisely.** Name the document, the licence you
-suspect, and where you looked:
-
-    tool_registry___system_request(
-        tool_name="workspace___ask_human",
-        arguments={
-            "question": (
-                "Install into the corpus?\n"
-                "  document: <title>\n"
-                "  source  : <vault ref>\n"
-                "  licence : unclear — <what you found, or 'none stated'>\n"
-                "  terms   : <where the terms are, if any>\n"
-                "Reply 'ja' with the licence (e.g. 'ja, CC-BY-4.0') to install, "
-                "'nein' to skip."
-            ),
-            "context": {"type": "knowledge_licence_decision"},
-        },
-    )
-
-**Step 3 — a "ja" releases that exact call.** Retry Step 1 with **identical
-arguments** (same `source`, same `title`, same reason). The approval is bound to
-the exact call — changing an argument makes it a different call and it will be
-blocked again. You get a one-shot token:
-
-    # → {"status": "approved", "approval_id": "human:…"}
-
-If the human named a licence that differs from the one you guessed, do **not**
-put it in the retry: pass it in the `chunk_document` call below, which is where
-the licence is recorded.
-
-**Step 4 — install with the token:**
+The fetch answers with `license`, `license_url` and `license_authority`. Pass
+those three through unchanged:
 
     tool_registry___system_request(
         tool_name="knowledge_base___chunk_document",
         arguments={
-            "source_path": "<the same source_path>",
+            "source_path": "<the root_ref from fetch_document>",
             "corpus": "<corpus>",
             "title": "<title>",
-            "license": "<the licence>",
-            "approval_id": "<the approval_id>",
+            "license": "<the license from the fetch payload>",
+            "license_url": "<the license_url from the fetch payload>",
         },
     )
+    # → {"status": "indexed", "book_id": "...", "chunks": 42, "license_authority": "allowlist"}
 
-**Step 5 — if the human declines, names no licence, or does not answer:** put the
-candidate in `needs_decision` with the answer you actually got, `"asked": true`,
-and say so in `answer_for_worker`. An open decision is a correct outcome; a
-silent install is not. Do not ask a second time in the same run.
+**Do not ask anybody, and do not stop the run**, when:
 
-**If you did not get to ask at all** — you ran out of turns, or you never reached
-an answer — report the candidate with `"asked": false`. The run then puts it to
-the operator itself, with the same policy → `ask_human` → token → install
-routine, after you answer. That is the safe way to leave a decision: it reaches
-the human either way, and it never reaches the worker as something to install.
+- the fetch returned `status: error` — record it in `needs_decision` exactly as
+  it came (`asked: false`, `reason` = the fetch's reason). The operator fixes the
+  allowlist or places the file; a question to a customer changes nothing, because
+  the customer does not control the egress policy.
+- the source states a licence the gate does not accept (`cc-by-nc`, `closed`, …)
+  — record it in `needs_decision` with that licence, `asked: false`. Refusing is
+  the correct outcome; asking would only re-ask with no new information.
+- the fetch returned no licence at all — record it, `asked: false`. Only an
+  operator can add a licence to `policies/knowledge-install.yaml`.
+
+`knowledge_base___approve_install` + `workspace___ask_human` exist for a
+**person at a prompt** (the operator, or an interactive session). A discovery run
+is unattended: it does not use them. Never make a run wait for an answer nobody
+is there to give — that is how a report with twelve papers and an empty corpus is
+produced.
 
 **Assign** to an agent, at the narrowest level that is correct:
 
@@ -348,23 +326,24 @@ Return ONLY this object (it is parsed and injected into the worker prompt):
     "candidates": [
       {
         "title": "...",
-        "source_url": "https://.../document.pdf",
+        "source_url": "https://doi.org/10.1073/pnas.2320242121",
         "source": "project-vault:Knowledge/<file>   (only when it is already here)",
         "authors": ["..."],
         "year": 2020,
-        "license": "CC-BY-4.0",
+        "license": "CC-BY-4.0   (the claim; the fetch replaces it with the source's)",
         "license_url": "https://.../licence",
-        "license_verified": true,
         "relevance": 0.85,
         "reason": "why this fills the gap"
       }
     ],
     "needs_decision": [
-      {"title": "...", "url": "...", "question": "licence unclear — may I use it?",
-       "asked": true, "answer": "no answer | nein | ja, but named no licence",
+      {"title": "...", "url": "https://doi.org/...",
        "source": "<the vault ref, when the document is already there>",
-       "license": "<the licence you found, or ''>",
-       "reason": "why this fills the gap"}
+       "license": "<the licence the SOURCE states, or ''>",
+       "license_url": "<where it is stated, or ''>",
+       "asked": false,
+       "reason": "not downloaded: pmc.ncbi.nlm.nih.gov answered with an HTML page",
+       "detail": "what the operator would have to change, if anything"}
     ],
     "failure": "empty when round 2 ran; otherwise the dispatcher error you hit"
   },
@@ -399,16 +378,17 @@ Return ONLY this object (it is parsed and injected into the worker prompt):
   `knowledge_base___*` and `workspace___ask_human`,
   `tool_registry___mcp_request` for MCP tools (`brave-search___*`,
   `searxng___*`, …). A bare plugin or MCP name is not a callable tool.
-- **Never chunk without a verified licence.** Unknown licence is a question for
-  the human **in this run** (`workspace___ask_human` →
-  `knowledge_base___approve_install` → `approval_id`). `needs_decision` is where
-  an *unsettled* decision is reported — with `asked: true` when you asked, and
-  `asked: false` when you did not. `false` means the run asks the operator after
-  you answer; it never means "the worker decides".
-- **Ask once, with everything the human needs.** One question per candidate:
-  title, direct URL, what you found about the licence, and what you need. Do not
-  ask the same thing twice, and do not ask about a candidate you can already
-  settle from its licence.
+- **Never chunk without a verified licence — and the source verifies it.**
+  Pass the `license`/`license_url` the fetch returned, never one you inferred.
+  An unverified licence is NOT a question: record it in `needs_decision` with
+  `asked: false` and the reason. `asked: true` is only for a candidate a human
+  really was asked about (an interactive operator run), and the run reports the
+  two counts separately.
+- **Nobody is asked about a licence in an unattended run.** Do not call
+  `workspace___ask_human` for a licence, do not call
+  `knowledge_base___approve_install`, and do not stop because a licence is
+  missing. Install what the source licenses, record what it does not, and keep
+  going — the operator reads the report.
 - **Round 2 is not optional when the corpus cannot answer.** Only a
   `confidence: high` title that covers the task justifies skipping it, and `gap`
   must then say so. A search tool that fails is reported in `round2_web.failure`,

@@ -137,6 +137,11 @@ class InstallPolicy:
     #: An allowlisted licence still needs a URL that states it. Without one the
     #: claim cannot be checked later, so it goes to a human instead.
     require_license_url: bool = True
+    #: Whether DISCOVERY stops to ask about a document it could not verify.
+    #: Default off: the run is unattended, so a question installs nothing and
+    #: reports "awaiting a human". A licence it cannot verify is recorded with
+    #: the reason instead, and the licence gate stays closed either way.
+    ask_human: bool = False
     #: Where the values came from (``policy``/``env``/``default``) — reported so
     #: an operator can tell a missing policy file from a policy that says this.
     origin: str = "default"
@@ -162,6 +167,7 @@ def load_install_policy(path: Optional[Path] = None) -> InstallPolicy:
     ttl = DEFAULT_APPROVAL_TTL_SECONDS
     max_uses = DEFAULT_APPROVAL_MAX_USES
     require_url = True
+    asks_human = False
     origin = "default"
 
     if file_path.exists():
@@ -198,6 +204,8 @@ def load_install_policy(path: Optional[Path] = None) -> InstallPolicy:
                             max_uses = cast_value
                 if isinstance(block.get("require_license_url"), bool):
                     require_url = bool(block["require_license_url"])
+                if isinstance(block.get("ask_human"), bool):
+                    asks_human = bool(block["ask_human"])
                 origin = "policy"
             else:
                 logger.warning(
@@ -228,6 +236,7 @@ def load_install_policy(path: Optional[Path] = None) -> InstallPolicy:
         approval_ttl_seconds=ttl,
         approval_max_uses=max_uses,
         require_license_url=require_url,
+        ask_human=asks_human,
         origin=origin,
     )
 

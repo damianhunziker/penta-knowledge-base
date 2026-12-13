@@ -24,6 +24,15 @@ fetch:
   # Exact hosts or "*.example.com" patterns. Anything else is refused with the
   # name of this file, so the model can report it instead of guessing.
   allowed_hosts:
+    # The metadata resolver. A DOI link answers with a landing page (often 403);
+    # the resolver names the licence and every open-access PDF, and each PDF is
+    # then fetched from a host on this list. It answers JSON, never a document.
+    - api.openalex.org
+
+    # Deposited full text (JATS XML) of an open-access article. What a register
+    # points at when the PDF link serves a browser challenge.
+    - "*.ebi.ac.uk"
+
     # Open-access scholarly
     - arxiv.org
     - "*.arxiv.org"
@@ -34,6 +43,32 @@ fetch:
     - "*.frontiersin.org"
     - "*.springeropen.com"
     - "*.biomedcentral.com"
+    - "*.nature.com"
+    - escholarship.org
+    - "*.escholarship.org"
+    # Publisher sites. Listed because the open-access PDFs live there; several
+    # answer 403 to a non-browser request, which is reported as the reason
+    # instead of hiding behind "not on the allowlist".
+    - "*.science.org"
+    - "*.wiley.com"
+    - "*.rsc.org"
+    - "*.acs.org"
+    - "*.aps.org"
+    - "*.iop.org"
+    - "*.elsevier.com"
+    - "*.sciencedirect.com"
+    - "*.mdpi.com"
+    - "*.tandfonline.com"
+    - "*.sagepub.com"
+    - "*.cambridge.org"
+    - "*.oup.com"
+    - "*.springer.com"
+    - "*.cell.com"
+    # Institutional repositories (a university's own open-access copy).
+    - "*.upv.es"
+    - "*.uv.es"
+    - "*.epfl.ch"
+    - "*.edu"
     # Public-domain books
     - gutenberg.org
     - "*.gutenberg.org"
@@ -66,6 +101,25 @@ fetch:
   # allowlisted host legitimately resolves into a benchmark range. Loopback,
   # link-local and the metadata service stay blocked regardless.
   allow_private_for_allowlisted: true
+
+  # The crawler: a SECOND TRANSPORT, not a second allowlist.
+  #
+  # A publisher that answers 403 to a plain request, or a repository whose PDF
+  # link serves an HTML challenge page, is still open access — the article just
+  # has to be rendered. `crawl4ai` (served by the MCP gateway) does that and
+  # returns markdown, which is stored in `_incoming` like a download and then
+  # faces the same licence gate.
+  #
+  # The browser does its own egress, so `resolve_dns`/private-range checks cannot
+  # be applied to it. The allowlist still is: the page host must be listed above
+  # AND the URL the crawler ends up on is checked again — a redirect off the list
+  # discards the result. Set enabled: false to fail closed with the reason.
+  crawl4ai:
+    enabled: true
+    url: "http://mcp-gateway:19021/mcp"
+    tool: "crawl"
+    timeout_s: 120
+    max_chars: 400000           # ~a long paper; a "next 400 pages" index is not
 
   allowed_content_types:
     - application/pdf

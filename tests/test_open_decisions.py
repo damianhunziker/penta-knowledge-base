@@ -84,6 +84,10 @@ def _asker(answers, *, convert=True, seen=None):
 
 
 def _settle(report, ask, **kwargs):
+    # These tests are about the QUESTION, which is now opt-in (`ask_human`): an
+    # unattended discovery run records instead of asking. The machinery must keep
+    # working for a caller that does have a human at the prompt.
+    kwargs.setdefault("ask_human", True)
     return asyncio.run(decisions.settle_open_decisions(report, ask=ask, **kwargs))
 
 
@@ -572,6 +576,8 @@ class TestTheRunSettlesWhatTheScoutLeftOpen:
             return "ja, CC-BY-4.0"
 
         monkeypatch.setattr(decisions, "_default_ask", fake_default_ask)
+        # The question is opt-in now; this test is about the path itself.
+        monkeypatch.setattr(decisions, "_policy_asks_human", lambda: True)
         monkeypatch.setattr(
             decisions, "_install",
             lambda d, *, license, license_url, approval_id: {
@@ -875,3 +881,161 @@ class TestTheOneEscapeHatchNeedsAReasonCode:
         assert summary["candidates"] == 0
         assert summary["skipped_by_scout"] == 1
         assert report["_meta"]["decisions"]["skipped_by_scout"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Discovery installs; it does not stop to ask
+# ---------------------------------------------------------------------------
+
+class TestDiscoveryDoesNotAsk:
+    """The run is unattended — a question nobody answers installs nothing.
+
+    A real report put twelve papers, an empty corpus and "12 decision(s)
+    awaiting a human" in the same console line. The fix is not a nicer question,
+    it is a run that installs what the source licenses and records the rest.
+    """
+
+    def _report_with(self, *candidates, decisions=()):
+        report = _report(*decisions)
+        report["round2_web"]["candidates"] = list(candidates)
+        return report
+
+    def test_no_question_is_asked_by_default(self, monkeypatch):
+        asked = []
+
+        async def never(question, context):
+            asked.append(question)
+            return "ja"
+
+        def fake_fetch(decision):
+            return decision, "", {}
+
+        monkeypatch.setattr(decisions, "_fetch", fake_fetch)
+        monkeypatch.setattr(decisions, "_policy_asks_human", lambda: False)
+        report = self._report_with({"title": "Paper", "url": "https://x/y.pdf"})
+
+        summary = asyncio.run(
+            decisions.settle_open_decisions(report, ask=never)
+        )
+
+        assert asked == [], "discovery must not block on a question"
+        assert summary["asked"] == 0
+        # The candidate is still accounted for, with the reason.
+        entry = report["round2_web"]["needs_decision"][0]
+        assert entry["asked"] is False
+        assert entry["detail"]
+        assert report["_meta"]["decisions"]["source"] == "policy (unattended)"
+
+    def test_the_licence_the_source_states_is_the_one_installed(
+        self, tmp_path, monkeypatch
+    ):
+        """A scout's "CC-BY-4.0" claim is not the authority; the register is.
+
+        In one real report two papers claimed CC-BY-4.0 were `cc-by-nc` and one
+        claimed CC-BY-4.0 was closed access. Installing on the model's word
+        would have been a licence violation; refusing on its word would have
+        dropped the two that really are CC-BY.
+        """
+        document = tmp_path / "paper.pdf"
+        document.write_bytes(b"%PDF-1.4\n")
+
+        def fake_fetch(decision):
+            return decisions.view_of(
+                {"title": decision.title, "source": str(document)}
+            ), "", {
+                "status": "downloaded", "root_ref": str(document),
+                "license": "cc-by", "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                "license_authority": "openalex", "doi": "10.1073/pnas.2320242121",
+                "oa_status": "hybrid",
+            }
+
+        captured = {}
+
+        def fake_install(decision, *, license, license_url, approval_id):
+            captured.update(license=license, url=license_url, approval_id=approval_id)
+            return {"status": "indexed", "book_id": "kamsma", "chunks": 12,
+                    "license": license, "license_authority": "allowlist"}
+
+        monkeypatch.setattr(decisions, "_fetch", fake_fetch)
+        monkeypatch.setattr(decisions, "_install", fake_install)
+        monkeypatch.setattr(decisions, "_assign", lambda *a, **k: "assigned")
+        # The scout claimed a licence that is NOT what the source states.
+        report = self._report_with(
+            {"title": "Kamsma", "source_url": "https://doi.org/10.1073/pnas.2320242121",
+             "license": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/"}
+        )
+
+        summary = asyncio.run(decisions.settle_open_decisions(report, ask_human=False))
+
+        assert summary["auto_installed"] == 1
+        assert captured["license"] == "cc-by", "the source's licence wins"
+        assert captured["approval_id"] == "", "a verified licence needs no token"
+        chunk = report["round3_installed"]["chunked"][0]
+        assert chunk["license_authority"] == "allowlist"
+        assert "openalex" in chunk["installed_by"]
+
+    def test_a_licence_the_source_does_not_allow_installs_nothing(self, monkeypatch):
+        """`cc-by-nc` is not `cc-by`: recorded with the real licence, not asked."""
+        asked = []
+
+        async def never(question, context):
+            asked.append(question)
+            return "ja"
+
+        def fake_fetch(decision):
+            return decision, "", {
+                "status": "downloaded", "root_ref": "project-vault:Knowledge/_incoming/x.pdf",
+                "license": "cc-by-nc",
+                "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+                "license_authority": "openalex", "oa_status": "gold",
+                "doi": "10.1126/sciadv.adj7867",
+            }
+
+        installed = []
+        monkeypatch.setattr(decisions, "_fetch", fake_fetch)
+        monkeypatch.setattr(decisions, "_install", lambda *a, **k: installed.append(1))
+        report = self._report_with(
+            {"title": "Liu", "source_url": "https://doi.org/10.1126/sciadv.adj7867",
+             "license": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/"}
+        )
+
+        summary = asyncio.run(decisions.settle_open_decisions(report, ask=never, ask_human=False))
+
+        assert installed == []
+        assert asked == []
+        assert summary["not_installable"] == 1
+        entry = report["round2_web"]["needs_decision"][0]
+        assert entry["license"] == "cc-by-nc", "the real licence travels with it"
+        assert "cc-by-nc" in entry["detail"]
+
+    def test_a_doi_is_checked_even_when_the_claim_looks_unusable(self, monkeypatch):
+        """The claim may be wrong in either direction — the DOI settles it."""
+        fetch = []
+        monkeypatch.setattr(
+            decisions, "_fetch",
+            lambda d: (fetch.append(d.title) or d, "", {}),
+        )
+        report = self._report_with(
+            {"title": "NoClaim",
+             "source_url": "https://doi.org/10.1002/adma.74080"}
+        )
+
+        asyncio.run(decisions.settle_open_decisions(report, ask_human=False))
+
+        assert fetch == ["NoClaim"], "a DOI is worth a lookup"
+
+    def test_a_candidate_with_neither_licence_nor_doi_is_not_fetched(self, monkeypatch):
+        fetch = []
+        monkeypatch.setattr(
+            decisions, "_fetch",
+            lambda d: (fetch.append(d.title) or d, "", {}),
+        )
+        report = self._report_with(
+            {"title": "Unknown", "source_url": "https://example.org/x.pdf"}
+        )
+
+        summary = asyncio.run(decisions.settle_open_decisions(report, ask_human=False))
+
+        assert fetch == [], "nothing to check, nothing to download"
+        assert summary["not_installable"] == 1
+        assert report["round2_web"]["needs_decision"][0]["reason"] == "licence not verified"

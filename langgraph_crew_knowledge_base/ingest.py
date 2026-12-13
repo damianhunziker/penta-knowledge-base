@@ -258,8 +258,23 @@ def _resolve_root_path_fallback(root_ref: str) -> str:
         base = root_map.get(root_name, '')
         if base:
             return os.path.join(base, relpath)
-    
-    return root_map.get(root_ref, root_ref)
+        raise ValueError(
+            f"Cannot resolve root '{root_name}': the root registry "
+            "(app.core.roots) is not importable and no "
+            f"{root_name.upper().replace('-', '_')}_PATH is set — refusing to "
+            "guess a path"
+        )
+
+    base = root_map.get(root_ref, '')
+    if not base:
+        # Returning the ref itself turned a missing root into a relative write
+        # ("project-vault:Knowledge/…" as a directory name) which then failed
+        # with a confusing EROFS far away from the cause.
+        raise ValueError(
+            f"Cannot resolve root '{root_ref}': the root registry "
+            "(app.core.roots) is not importable and no path is configured"
+        )
+    return base
 
 
 def _active_vault_path() -> Optional[str]:

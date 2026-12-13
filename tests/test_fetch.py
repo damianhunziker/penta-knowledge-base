@@ -321,7 +321,7 @@ class TestTheTool:
         monkeypatch.setattr(F, "load_fetch_policy", lambda path=None: _policy())
         monkeypatch.setattr(
             F, "fetch_document",
-            lambda url, title="", policy=None, opener=None: (
+            lambda url, title="", doi="", policy=None, opener=None: (
                 {
                     "url": url, "final_url": url,
                     "root_ref": "project-vault:Knowledge/_incoming/x-abc.pdf",

@@ -541,19 +541,50 @@ class KnowledgeDiscoveryNode(NodeAgent):
                     # The scout found them, the run installed them between the
                     # runs. This is the line the operator reads.
                     detail += f" · ✅ {by_run} installed from the web before the worker"
-                fetched = int(
-                    len(
-                        ((report.get("round3_installed") or {}).get("fetched"))
-                        or []
-                    )
+                # A REFUSED fetch is not a download. Counting every attempt as
+                # "downloaded" printed "⬇️ 12 downloaded" for a run where the
+                # allowlist had refused all twelve — the line described the
+                # opposite of what happened.
+                fetched_records = (
+                    (report.get("round3_installed") or {}).get("fetched") or []
                 )
-                if fetched > by_run:
+                downloaded = sum(
+                    1 for f in fetched_records
+                    if isinstance(f, dict) and str(f.get("status")) == "downloaded"
+                )
+                refused = sum(
+                    1 for f in fetched_records
+                    if isinstance(f, dict) and str(f.get("status")) != "downloaded"
+                )
+                if downloaded > by_run:
                     # A download that was not installed is not an install.
-                    detail += f" · ⬇️ {fetched - by_run} downloaded (not yet indexed)"
-                if decisions:
+                    detail += f" · ⬇️ {downloaded - by_run} downloaded (not yet indexed)"
+                if refused:
+                    detail += f" · ❌ {refused} not downloadable (reason in the report)"
+                meta = findings.get("decisions") or {}
+                if "awaiting" in meta:
+                    awaiting = int(meta.get("awaiting") or 0)
+                    blocked = int(meta.get("blocked") or 0)
+                else:
+                    # A report from before the split carries no counts: derive
+                    # them from the items rather than print nothing. Same rule as
+                    # decisions.py, not a second definition of "asked".
+                    from langgraph_crew_knowledge_base.decisions import was_asked
+
+                    open_items = findings.get("needs_decision") or []
+                    awaiting = sum(
+                        1 for item in open_items
+                        if isinstance(item, dict) and was_asked(item)
+                    )
+                    blocked = len(open_items) - awaiting
+                if awaiting:
                     # Never hide an open human decision behind a zero candidate
                     # count: this line is the one place the operator looks.
-                    detail += f" · ⚠️ {decisions} decision(s) awaiting a human"
+                    detail += f" · ⚠️ {awaiting} decision(s) awaiting a human"
+                if blocked:
+                    # Nobody was asked: the run decided, and the reason is in the
+                    # report. Saying "awaiting a human" here was a lie.
+                    detail += f" · ⛔ {blocked} not installed (licence not verified)"
                 by_scout = int(
                     (findings.get("decisions") or {}).get("skipped_by_scout") or 0
                 )
