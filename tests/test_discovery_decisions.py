@@ -44,8 +44,8 @@ DECISION = {
 }
 
 
-def _report(decisions=(), found=(), candidates=()):
-    return {
+def _report(decisions=(), found=(), candidates=(), decisions_meta=None):
+    report = {
         "step": "knowledge_discovery",
         "task": "recherchier eüber klimwandel",
         "round1_existing": {
@@ -61,6 +61,9 @@ def _report(decisions=(), found=(), candidates=()):
         "round3_installed": {"chunked": [], "assigned": [], "skipped": []},
         "answer_for_worker": "Use the assigned titles.",
     }
+    if decisions_meta is not None:
+        report["_meta"] = {"decisions": decisions_meta}
+    return report
 
 
 def _state():
@@ -138,6 +141,25 @@ class TestOperatorSeesTheDecision:
         assert "decision(s)" not in out
         assert "decision(s)" not in summary
 
+    def test_an_install_on_the_operator_word_is_not_reported_as_nothing(
+        self, node, stub_scout, capsys
+    ):
+        """The run asked, the human said yes, a document entered the corpus.
+
+        Printing "0 web candidate(s) · 0 assignment(s)" and nothing else would
+        describe the opposite of what happened.
+        """
+        stub_scout(decisions_meta={"asked": 1, "installed": 1})
+
+        command = asyncio.run(node.execute(_state()))
+        out = _plain(capsys.readouterr().out)
+        summary = command.update["messages"][-1].content
+
+        assert "1 installed on operator approval" in out
+        assert "The operator approved 1 document(s)" in summary
+        # Nothing is still open, so the open-decision line must not appear.
+        assert "awaiting a human" not in out
+
 
 class TestHandoff:
     """The registered `flow` provider must report, not merge nothing."""
@@ -179,6 +201,39 @@ class TestHandoff:
         assert "Already in the corpus:** 1" in message
         # Findings survive untouched: a merged blob lost licence and error detail.
         assert command.update["knowledge_discovery_findings"] == findings
+
+    def test_a_human_approved_install_is_named_as_one(self):
+        from langgraph_crew_knowledge_base.flow import knowledge_discovery_handoff
+
+        findings = {
+            "step": "knowledge_discovery",
+            "report": {
+                "round3_installed": {
+                    "chunked": [
+                        {
+                            "book_id": "paper",
+                            "title": "A Paper",
+                            "status": "indexed",
+                            "license": "CC-BY-4.0",
+                            "license_authority": "human-approval",
+                        }
+                    ],
+                    "assigned": [],
+                },
+                "round2_web": {"needs_decision": []},
+            },
+        }
+        command = asyncio.run(
+            knowledge_discovery_handoff(
+                {"messages": [], "knowledge_discovery_findings": findings}
+            )
+        )
+        message = command.update["messages"][-1].content
+
+        assert "A Paper" in message
+        assert "approved by a human" in message, (
+            "an install no allowlist accepted must say who accepted it"
+        )
 
     def test_no_findings_is_reported_as_a_bug(self):
         command = self._run({})

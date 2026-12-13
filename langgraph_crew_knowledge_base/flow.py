@@ -146,6 +146,11 @@ async def knowledge_discovery_handoff(state: Dict[str, Any]) -> Command:
         message_parts.append(f"\n**Installed:** {len(indexed)} document(s)")
         for entry in indexed[:5]:
             licence = entry.get("license") or "licence n/a"
+            authority = str(entry.get("license_authority") or "")
+            if authority == "human-approval":
+                # Say who accepted the licence: this document was not on the
+                # allowlist, a human released it.
+                licence += ", approved by a human"
             message_parts.append(
                 f"  - {entry.get('title') or entry.get('book_id') or '?'} ({licence})"
             )

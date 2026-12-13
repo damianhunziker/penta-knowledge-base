@@ -194,6 +194,11 @@ async def run_discovery(
         "source": "llm",
     }
 
+    # An empty web round must say WHY it is empty: "0 candidates" and "the
+    # search tool could not be called" look identical in the report, and the
+    # second one is a bug the operator has to see.
+    report["_meta"]["web_failure"] = _flag_silent_web_round(report)
+
     # ── Settle what the scout left open ────────────────────────────────
     # ``needs_decision`` used to be handed to the WORKER, which cannot decide a
     # licence and is told not to install. The operator is asked here, with the
@@ -330,6 +335,49 @@ def _timed_out(
     return report
 
 
+def _flag_silent_web_round(report: Dict[str, Any]) -> str:
+    """Say it when round 2 produced no evidence, instead of "no candidates".
+
+    ``0 web candidate(s)`` is a legitimate answer — *if* the round ran and found
+    nothing. It is a lie when the round never happened: the scout called
+    ``brave_web_search`` (a name that is not bound, and one the runtime's repair
+    path ignores because it has no ``___``), got "tool not found", and reported
+    an empty round as if the internet had nothing to offer.
+
+    Returns the reason recorded as ``round2_web.failure`` ("" when the round has
+    evidence, or when the corpus genuinely answered the task).
+    """
+    section = report.get("round2_web")
+    if not isinstance(section, dict):
+        section = {}
+        report["round2_web"] = section
+    if str(section.get("failure") or "").strip():
+        return str(section["failure"])
+
+    queries = [q for q in (section.get("queries") or []) if str(q or "").strip()]
+    candidates = [c for c in (section.get("candidates") or []) if c]
+    if queries or candidates:
+        return ""
+
+    found = (report.get("round1_existing") or {}).get("found") or []
+    if any(
+        isinstance(entry, dict)
+        and str(entry.get("confidence") or "").strip().lower() == "high"
+        for entry in found
+    ):
+        # A high-confidence title covers the task; skipping the web is correct.
+        return ""
+
+    reason = (
+        "round 2 produced no evidence: the scout reported no query and no "
+        "candidate, and round 1 had no high-confidence title — the web "
+        "research did not happen (the report cannot say why)"
+    )
+    section["failure"] = reason
+    logger.warning("[KNOWLEDGE_DISCOVERY] %s", reason)
+    return reason
+
+
 def report_as_findings(report: Dict[str, Any]) -> Dict[str, Any]:
     """The scout's report in the shape the executor renders for the worker.
 
@@ -375,6 +423,13 @@ def report_as_findings(report: Dict[str, Any]) -> Dict[str, Any]:
         "answer_for_worker": report.get("answer_for_worker", ""),
         "gap": round1.get("gap", ""),
         "needs_decision": (report.get("round2_web") or {}).get("needs_decision", []),
+        # What the run's own escalation did after the scout answered (asked,
+        # installed on a human approval, declined, unanswered). Empty when the
+        # run had nothing to ask.
+        "decisions": (report.get("_meta") or {}).get("decisions") or {},
+        # Non-empty when the web round produced no evidence at all, so "0 web
+        # candidate(s)" cannot be read as "nothing exists".
+        "web_failure": (report.get("_meta") or {}).get("web_failure", ""),
         "error": report.get("error", ""),
         # The complete answer of both rounds — what the worker actually reads.
         "report": report,

@@ -128,6 +128,32 @@ JSON report.
 3. **Round 3 — install and assign**: `chunk_document` and `assign_to_agent` at
    `project` (default), `client` or `custom`.
 
+**Round 2 is mandatory unless round 1 found a `confidence: high` title** that
+covers the task, and the queries it ran are part of the report. The old wording
+("only for the gaps") let a scout that found one weak hit skip the research —
+that is the case the web round exists for.
+
+### Only one kind of tool is callable by name
+
+An agent binds the registry's own tools (`tool_registry___*`) and nothing else —
+every plugin tool and every MCP tool is executed through a dispatcher
+(`AgentsDb._drop_dispatcher_tools`). The scout prompt therefore says
+`tool_registry___system_request(tool_name="knowledge_base___search", …)` and
+`tool_registry___mcp_request(tool_name="brave-search___brave_web_search", …)`.
+
+It used to say `brave_web_search(query)`. That name is not bound, and the
+runtime's repair path ignores names without `___`, so the call failed with a bare
+"tool not found" and the round was reported as `0 candidate(s)` — a web round
+that never happened, looking exactly like an internet with nothing on it. The
+corpus tools *are* registered, so those calls were repaired to the dispatcher and
+round 1 worked: the asymmetry is what made the bug invisible. A round that leaves
+no evidence (no query, no candidate, no high-confidence title) is now recorded as
+`round2_web.failure` and shown on the console line.
+
+## The run settles what the scout left open
+
+### First: the scout asks, in the run
+
 An unclear licence is settled **in the run**, through the policy that already
 guards installs (`policies/knowledge-install.yaml`):
 
@@ -143,7 +169,7 @@ A `nein` or no answer leaves the decision **open**: it is reported in
 (`⚠️ N decision(s) awaiting a human`) and in the closing summary, and the worker
 is told not to install it itself. A HITL *timeout* never counts as approval.
 
-### Nothing is left lying in the report
+### Second: the run asks what the scout did not
 
 The scout is an LLM and can run out of turns, so "the scout asks" cannot be the
 only way a question reaches a human. After the scout answers, the run puts every

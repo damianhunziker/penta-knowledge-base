@@ -427,6 +427,14 @@ class KnowledgeDiscoveryNode(NodeAgent):
             "answer_for_worker": report.get("answer_for_worker", ""),
             "gap": (report.get("round1_existing") or {}).get("gap", ""),
             "needs_decision": (report.get("round2_web") or {}).get("needs_decision", []),
+            # What the run's own escalation did after the scout answered: asked,
+            # installed by a human approval, declined, unanswered, not
+            # installable. Kept apart from `needs_decision` so the operator can
+            # tell "asked and still open" from "asked and installed".
+            "decisions": (report.get("_meta") or {}).get("decisions") or {},
+            # Non-empty when the web round produced no evidence at all: the
+            # operator must not read "0 web candidate(s)" as "nothing exists".
+            "web_failure": (report.get("_meta") or {}).get("web_failure", ""),
             "error": report.get("error", ""),
         }
 
@@ -454,11 +462,20 @@ class KnowledgeDiscoveryNode(NodeAgent):
             candidates = len(((report.get("round2_web") or {}).get("candidates")) or [])
             assigned = len(((report.get("round3_installed") or {}).get("assigned")) or [])
             decisions = len(findings.get("needs_decision") or [])
+            by_human = int((findings.get("decisions") or {}).get("installed") or 0)
             summary = (
                 "Knowledge discovery completed. "
                 f"{found} corpus title(s) found, {candidates} web candidate(s), "
                 f"{assigned} assignment(s), {len(assigned_titles)} assigned title(s)."
             )
+            if by_human:
+                # Installed *after* the scout answered, on the operator's word.
+                # Without this the run looks like it found nothing and installed
+                # nothing while a document did enter the corpus.
+                summary += (
+                    f" The operator approved {by_human} document(s) after the "
+                    "run; they are installed and assigned."
+                )
             if decisions:
                 # An open decision is a result the operator must act on. Counting
                 # only `candidates` let a run with four unresolved licences
@@ -466,6 +483,13 @@ class KnowledgeDiscoveryNode(NodeAgent):
                 summary += (
                     f" {decisions} licence decision(s) are still open — see "
                     "\"LICENCE DECISIONS STILL OPEN\" in the discovery report."
+                )
+            if findings.get("web_failure"):
+                # "0 web candidate(s)" and "the web search never ran" are
+                # different results; the second one is a defect.
+                summary += (
+                    " The web research round produced no evidence: "
+                    f"{findings['web_failure']}."
                 )
             if not found and not candidates and not decisions:
                 summary += (
@@ -488,14 +512,23 @@ class KnowledgeDiscoveryNode(NodeAgent):
                 detail = f"failed · {report['error'][:90]}"
             else:
                 decisions = len(findings.get("needs_decision") or [])
+                by_human = int((findings.get("decisions") or {}).get("installed") or 0)
                 detail = (
                     f"{found} corpus title(s) · {candidates} web candidate(s) "
                     f"· {assigned_now} assignment(s) · {searched} chunk(s) searched"
                 )
+                if by_human:
+                    # A document the operator approved after the scout answered
+                    # did enter the corpus: the line must not read like a no-op.
+                    detail += f" · ✅ {by_human} installed on operator approval"
                 if decisions:
                     # Never hide an open human decision behind a zero candidate
                     # count: this line is the one place the operator looks.
                     detail += f" · ⚠️ {decisions} decision(s) awaiting a human"
+                if findings.get("web_failure"):
+                    # A silent web round used to look like a successful empty
+                    # one. Say that the search never produced evidence.
+                    detail += " · ⚠️ web research produced no evidence"
             console.print(
                 f"[#9C27B0]📚 [KNOWLEDGE DISCOVERY][/#9C27B0] [dim]{detail}[/dim]"
             )
