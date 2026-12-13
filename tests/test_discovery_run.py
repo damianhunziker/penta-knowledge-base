@@ -131,7 +131,13 @@ class TestRenderedBlock:
         assert "CORPUS GAP: no climate title" in msg
         assert "DISCOVERY REPORT (both rounds, complete)" in msg
         assert "round1_existing" in msg and "round2_web" in msg
-        assert "WAITING FOR A HUMAN DECISION" in msg
+        # An open licence decision is the operator's, not the worker's: the block
+        # must label it as such and carry the answer that was (or was not) given,
+        # instead of a bare "waiting" heading the worker might try to act on.
+        assert "LICENCE DECISIONS STILL OPEN" in msg
+        assert "Paywalled Paper" in msg
+        assert "no answer yet" in msg
+        assert "you must not install them" in msg
 
 
 class TestIndependentInjection:

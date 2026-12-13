@@ -19,11 +19,18 @@ tool_registry___system_request(tool_name="knowledge_base___search",
 tool_registry___system_request(tool_name="knowledge_base___read",
                               arguments={"kb_ref": "knowledge_base:academic/meadows-2008/ch3#s:1.2"})
 
-# Ingest from vault
+# Ingest from vault — the licence is REQUIRED, or the call is refused
 tool_registry___system_request(tool_name="knowledge_base___ingest_from_root",
                               arguments={"root_ref": "project-vault:Knowledge/book.md",
-                                         "corpus": "academic"})
+                                         "corpus": "academic",
+                                         "license": "CC-BY-4.0",
+                                         "license_url": "https://example.org/the-licence"})
 ```
+
+An ingest with no verified licence is **refused** (`status: "refused"`,
+`reason: "licence-gate"`) and writes nothing. The refusal names the two ways
+forward: pass `license` + `license_url`, or ask the human and pass the
+`approval_id` from `approve_install`. Do not retry it unchanged.
 
 ## kb_ref Grammar
 
@@ -49,7 +56,8 @@ book + the sections that do exist) — it never answers with a placeholder.
 | `read` | Full text of a section / chapter / book from Qdrant |
 | `list` | Browse by corpus/tier |
 | `recommend_titles` | Get suggestions by topic |
-| `ingest_from_root` | Add MD/PDF from vault |
+| `approve_install` | Ask a human to approve installing one document (policy-gated) |
+| `ingest_from_root` | Add MD/PDF from vault — **needs a verified licence** |
 | `assign_to_agent` | Give agent access to titles (store only) |
 | `grant_access` | Give access AND declare it at the chosen scope |
 | `access_matrix` | Show who may read what, and at which scope |

@@ -484,15 +484,25 @@ def knowledge_base___ingest_from_root(
     tags: Optional[List[str]] = None,
     chunking: str = "auto",  # auto, markdown, pdf, skip
     background: bool = True,
+    license: str = "",
+    license_url: str = "",
+    approval_id: str = "",
 ) -> str:
     """
     Ingest a file from a vault root into the knowledge base.
-    
+
+    **The licence gate lives here.** This is the one function that writes a
+    document into the corpus (``chunk_document`` and the directory ingest both
+    delegate to it), so a document is accepted only with a verified licence
+    that names where it is stated, or with a token from
+    ``knowledge_base___approve_install``. A refused call returns
+    ``status: "refused"`` and writes nothing.
+
     Supports:
     - .md files: Markdown with optional YAML frontmatter
     - .pdf files: PDF extraction via Docling
     - .epub files: EPUB extraction via Docling
-    
+
     Args:
         root_ref: Full root reference (e.g., "project-vault:Knowledge/book.md")
         corpus: Corpus to add the content to
@@ -503,7 +513,11 @@ def knowledge_base___ingest_from_root(
         tags: Tags for the content
         chunking: Chunking strategy (auto, markdown, pdf, skip)
         background: Run chunking in background
-        
+        license: The document's licence, e.g. ``CC-BY-4.0``. Frontmatter
+            ``license``/``licence`` is used when this is empty.
+        license_url: Where that licence is stated.
+        approval_id: Token from ``knowledge_base___approve_install``.
+
     Returns:
         JSON string with ingestion status
     """
@@ -519,9 +533,62 @@ def knowledge_base___ingest_from_root(
             "error": f"File not found: {root_ref}",
             "resolved_path": file_path,
         }, indent=2)
+
+    # ── Licence gate (fail-closed, before anything is archived or indexed) ──
+    # Every write path funnels through here, which is why the gate is here and
+    # not in ``chunk_document``: a second entry point must not be able to skip
+    # the check that the first one enforces.
+    from langgraph_crew_knowledge_base import licences
+
+    effective_license = str(license or "").strip()
+    effective_url = str(license_url or "").strip()
+    # Only a text document can state its own terms in frontmatter. A PDF/EPUB is
+    # binary, so decoding it to look for a licence block would be a wasted read
+    # over bytes that cannot contain one.
+    if (not effective_license or not effective_url) and Path(file_path).suffix.lower() in (
+        ".md",
+        ".markdown",
+        ".txt",
+    ):
+        try:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as handle:
+                frontmatter = parse_frontmatter(handle.read(8192))
+        except OSError as exc:
+            logger.warning(
+                "[KNOWLEDGE_LICENCE] could not read %s to look for frontmatter "
+                "licence fields: %s", root_ref, exc,
+            )
+            frontmatter = {}
+        if not effective_license:
+            effective_license = str(
+                frontmatter.get("license")
+                or frontmatter.get("licence")
+                or ""
+            ).strip()
+        if not effective_url:
+            effective_url = str(
+                frontmatter.get("license_url")
+                or frontmatter.get("licence_url")
+                or frontmatter.get("source_url")
+                or ""
+            ).strip()
+
+    decision = licences.require_install_authority(
+        root_ref,
+        license=effective_license,
+        license_url=effective_url,
+        approval_id=approval_id,
+    )
+    if not decision.get("ok"):
+        logger.warning(
+            "[KNOWLEDGE_LICENCE] refused to ingest %s: %s",
+            root_ref, decision.get("reason"),
+        )
+        return json.dumps(licences.refusal_payload(root_ref, decision), indent=2)
     
     # Determine file type and extraction method
     ext = Path(file_path).suffix.lower()
+
     
     if chunking == "auto":
         if ext == '.md':
@@ -539,6 +606,11 @@ def knowledge_base___ingest_from_root(
         "file_type": ext,
         "chunking": chunking,
         "job_id": str(uuid.uuid4())[:8],
+        # What the licence gate accepted, so the install is auditable later.
+        "license": decision.get("license", ""),
+        "license_url": decision.get("license_url", ""),
+        "license_authority": decision.get("authority", ""),
+        "license_receipt": decision.get("receipt", {}),
     }
     
     if chunking == "skip":
@@ -610,6 +682,9 @@ def knowledge_base___ingest_from_root(
                 tags=final_tags,
                 source_ref=root_ref,
                 raw_ref=raw_ref,
+                license=result["license"],
+                license_url=result["license_url"],
+                license_authority=result["license_authority"],
             )
 
             result.update({
@@ -685,6 +760,9 @@ def knowledge_base___ingest_from_root(
                 tags=list(tags or []),
                 source_ref=root_ref,
                 raw_ref=raw_ref,
+                license=result["license"],
+                license_url=result["license_url"],
+                license_authority=result["license_authority"],
             )
 
             result.update({
@@ -735,6 +813,9 @@ def _index_text(
     tags: List[str],
     source_ref: str,
     raw_ref: str = "",
+    license: str = "",
+    license_url: str = "",
+    license_authority: str = "",
 ) -> Dict[str, Any]:
     """Chunk + embed + upsert already-extracted text.
 
@@ -760,6 +841,13 @@ def _index_text(
         categories=categories,
         tags=tags,
         source_ref=source_ref,
+        # Both were accepted as parameters and then dropped here, so a PDF book
+        # lost its raw-store link (a citation could not name the original) and
+        # its licence (a chunk could not state its terms).
+        raw_ref=raw_ref,
+        license=license,
+        license_url=license_url,
+        license_authority=license_authority,
     )
 
 
@@ -771,10 +859,19 @@ def knowledge_base___ingest_directory(
     max_files: int = 50,
     background: bool = True,
     recursive: bool = True,
+    license: str = "",
+    license_url: str = "",
 ) -> str:
     """
     Batch ingest files from a directory in a vault root.
-    
+
+    The same licence gate as ``knowledge_base___ingest_from_root`` applies to
+    every file: pass the folder's ``license`` + ``license_url`` when it is one
+    licensed collection, or rely on each document's frontmatter. A file with no
+    verified licence is reported as ``refused`` and writes nothing — it is
+    never silently skipped, because a batch that quietly ingests half a folder
+    reads like success.
+
     Args:
         root: Root name (e.g., "project-vault")
         directory: Subdirectory within root (empty for root)
@@ -783,12 +880,15 @@ def knowledge_base___ingest_directory(
         max_files: Maximum files to process
         background: Run ingestions in background
         recursive: Search recursively
+        license: Licence shared by the files in this folder
+        license_url: Where that licence is stated
 
     Returns:
         JSON string with batch ingestion status: ``files_found``,
-        ``processed``/``failed``/``skipped`` counts, ``total_chunks``, and a
-        ``books`` list (book_id, kb_ref, chunks) plus ``errors`` per file.
-        Ingestion is synchronous, so ``jobs_queued`` is always 0.
+        ``processed``/``failed``/``refused``/``skipped`` counts,
+        ``total_chunks``, and a ``books`` list (book_id, kb_ref, chunks) plus
+        ``errors`` per file. Ingestion is synchronous, so ``jobs_queued`` is
+        always 0.
     """
     # Build the root ref
     if directory:
@@ -838,6 +938,8 @@ def knowledge_base___ingest_directory(
                 corpus,
                 chunking="auto",
                 background=background,
+                license=license,
+                license_url=license_url,
             )
         )
 
@@ -850,22 +952,25 @@ def knowledge_base___ingest_directory(
             "kb_ref": ingest_result.get("kb_ref"),
             "chunks": ingest_result.get("chunks"),
             "error": ingest_result.get("error"),
+            "license": ingest_result.get("license"),
+            "reason": ingest_result.get("reason"),
+            "message": ingest_result.get("message"),
         })
 
     processed = [j for j in jobs if j["status"] == "indexed"]
     failed = [j for j in jobs if j["status"] == "error"]
+    # A refused file (no verified licence and no approval) is neither processed
+    # nor failed: without its own bucket the counts would not add up and the
+    # message would read like a clean run over fewer files.
+    refused = [j for j in jobs if j["status"] == "refused"]
     total_chunks = sum(int(j["chunks"] or 0) for j in processed)
 
-    if failed:
+    message = f"Indexed {len(processed)} file(s) into corpus '{corpus}' ({total_chunks} chunk(s))"
+    if failed or refused:
         message = (
             f"Indexed {len(processed)} of {len(files)} file(s) into corpus "
-            f"'{corpus}' ({total_chunks} chunk(s)); {len(failed)} failed — "
-            f"see errors[].file and errors[].error"
-        )
-    else:
-        message = (
-            f"Indexed {len(processed)} file(s) into corpus '{corpus}' "
-            f"({total_chunks} chunk(s))"
+            f"'{corpus}' ({total_chunks} chunk(s)); {len(failed)} failed, "
+            f"{len(refused)} refused by the licence gate — see errors[]"
         )
 
     return json.dumps({
@@ -876,14 +981,19 @@ def knowledge_base___ingest_directory(
         "files_found": len(files),
         "processed": len(processed),
         "failed": len(failed),
+        "refused": len(refused),
         "skipped": len(skipped),
         "total_chunks": total_chunks,
         "books": [
-            {"book_id": j["book_id"], "kb_ref": j["kb_ref"], "chunks": j["chunks"]}
+            {"book_id": j["book_id"], "kb_ref": j["kb_ref"], "chunks": j["chunks"],
+             "license": j["license"]}
             for j in processed
         ],
         "errors": [
             {"file": j["file"], "error": j["error"]} for j in failed
+        ] + [
+            {"file": j["file"], "error": "licence-gate", "message": j["message"]}
+            for j in refused
         ] + skipped,
         "jobs": jobs,
         "jobs_queued": 0,  # kept for callers of the old payload; nothing is queued

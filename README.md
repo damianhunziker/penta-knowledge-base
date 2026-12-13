@@ -54,8 +54,9 @@ After `read()` is called, the response offers chapter/book/neighbours.
 | `knowledge_base___list` | List books by corpus/tier/category |
 | `knowledge_base___describe` | Get details on a specific book |
 | `knowledge_base___recommend_titles` | Get recommendations by topic |
-| `knowledge_base___chunk_document` | Chunk a PDF/EPUB (background) |
+| `knowledge_base___chunk_document` | Chunk a PDF/EPUB (needs a verified licence) |
 | `knowledge_base___chunk_status` | Check chunking job status |
+| `knowledge_base___approve_install` | Ask a human to approve an install (policy-gated) |
 | `knowledge_base___assign_to_agent` | Assign titles to an agent |
 | `knowledge_base___list_assignments` | List agent→title mappings |
 | `knowledge_base___discover_files` | Find files in vault roots |
@@ -65,20 +66,39 @@ After `read()` is called, the response offers chapter/book/neighbours.
 
 ## File Ingestion
 
-Ingest markdown and PDF files from vault roots:
+Ingest markdown and PDF files from vault roots. **The licence is part of the
+call**: an ingest without a verified licence (plus the URL that states it) is
+refused and writes nothing.
 
 ```python
 # Discover files
 knowledge_base___discover_files("project-vault:Knowledge", pattern="**/*.md")
 
-# Ingest single file (MD with frontmatter)
-knowledge_base___ingest_from_root("project-vault:Knowledge/book.md", "academic")
+# Ingest single file (MD with frontmatter) — licence is required
+knowledge_base___ingest_from_root(
+    "project-vault:Knowledge/book.md", "academic",
+    license="CC-BY-4.0", license_url="https://example.org/the-licence",
+)
 
-# Batch ingest directory
-knowledge_base___ingest_directory("project-vault", "Knowledge", "academic")
+# Batch ingest a licensed collection (one licence for the folder)
+knowledge_base___ingest_directory(
+    "project-vault", "Knowledge", "academic",
+    license="CC-BY-4.0", license_url="https://example.org/the-licence",
+)
 
 # Find all knowledge files
 knowledge_base___list_vault_knowledge("project-vault")
+```
+
+A file with no verified licence comes back `status: "refused"` and is counted
+under `refused` in the batch payload — never silently skipped. For an unclear
+licence, ask the human and take the token:
+
+```python
+knowledge_base___approve_install(
+    source="project-vault:Knowledge/book.pdf", title="…",
+    license="CC-BY-4.0", license_url="…", reason="…",
+)  # → {"approval_id": "human:…"}  (the policy asks the human to confirm)
 ```
 
 **Markdown frontmatter support:**
@@ -89,6 +109,8 @@ authors: [Donella Meadows]
 tier: foundational
 categories: [systems-thinking]
 tags: [leverage-points]
+license: CC-BY-4.0
+license_url: https://example.org/the-licence
 ---
 
 # Content...
@@ -105,6 +127,21 @@ JSON report.
    licence.
 3. **Round 3 — install and assign**: `chunk_document` and `assign_to_agent` at
    `project` (default), `client` or `custom`.
+
+An unclear licence is settled **in the run**, through the policy that already
+guards installs (`policies/knowledge-install.yaml`):
+
+1. the scout calls `approve_install` — the policy refuses it (`enforce: ask`) and
+   remembers that exact call;
+2. the scout asks the human once with `workspace___ask_human`, naming the
+   document, the licence it suspects and where it looked;
+3. a `ja` releases that call, which returns a one-shot `approval_id`;
+4. the scout installs with that token.
+
+A `nein` or no answer leaves the decision **open**: it is reported in
+`needs_decision`, counted on the discovery console line
+(`⚠️ N decision(s) awaiting a human`) and in the closing summary, and the worker
+is told not to install it itself. A HITL *timeout* never counts as approval.
 
 The report (`round1_existing`, `round2_web`, `round3_installed`,
 `answer_for_worker`) is injected into the worker prompt.

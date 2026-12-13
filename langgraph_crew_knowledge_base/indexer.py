@@ -263,6 +263,9 @@ def index_markdown(
     tags: Optional[Iterable[str]] = None,
     source_ref: str = "",
     raw_ref: str = "",
+    license: str = "",
+    license_url: str = "",
+    license_authority: str = "",
 ) -> Dict[str, Any]:
     """Chunk a markdown file, embed it and upsert it into Qdrant.
 
@@ -282,6 +285,10 @@ def index_markdown(
         categories=categories,
         tags=tags,
         source_ref=source_ref or str(path),
+        raw_ref=raw_ref,
+        license=license,
+        license_url=license_url,
+        license_authority=license_authority,
     )
 
 
@@ -299,6 +306,9 @@ def index_text(
     tags: Optional[Iterable[str]] = None,
     source_ref: str = "",
     raw_ref: str = "",
+    license: str = "",
+    license_url: str = "",
+    license_authority: str = "",
 ) -> Dict[str, Any]:
     """Chunk already-extracted text, embed it and upsert it into Qdrant.
 
@@ -351,6 +361,13 @@ def index_text(
             # store (knowledge-raw:<sha256>.<ext>). Without it a citation can
             # only name a file path that may no longer exist.
             "raw_ref": raw_ref or "",
+            # The licence the gate accepted, and who accepted it. A citation
+            # that cannot state its terms is not a usable source, and an
+            # install that cannot be audited later is how unlicensed material
+            # ends up in a corpus.
+            "license": license or "",
+            "license_url": license_url or "",
+            "license_authority": license_authority or "",
             "content_sha256": hashlib.sha256(
                 chunk["text"].encode("utf-8")
             ).hexdigest(),
@@ -403,6 +420,8 @@ def index_text(
         "collection": COLLECTION,
         "kb_ref": f"knowledge_base:{corpus}/{book_id}",
         "sections": len({c.get("section_path") for c in chunks}),
+        "license": license or "",
+        "license_authority": license_authority or "",
     }
 
 

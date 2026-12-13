@@ -453,12 +453,21 @@ class KnowledgeDiscoveryNode(NodeAgent):
             found = len(((report.get("round1_existing") or {}).get("found")) or [])
             candidates = len(((report.get("round2_web") or {}).get("candidates")) or [])
             assigned = len(((report.get("round3_installed") or {}).get("assigned")) or [])
+            decisions = len(findings.get("needs_decision") or [])
             summary = (
                 "Knowledge discovery completed. "
                 f"{found} corpus title(s) found, {candidates} web candidate(s), "
                 f"{assigned} assignment(s), {len(assigned_titles)} assigned title(s)."
             )
-            if not found and not candidates:
+            if decisions:
+                # An open decision is a result the operator must act on. Counting
+                # only `candidates` let a run with four unresolved licences
+                # report "0 web candidate(s)" and read like an empty round.
+                summary += (
+                    f" {decisions} licence decision(s) are still open — see "
+                    "\"LICENCE DECISIONS STILL OPEN\" in the discovery report."
+                )
+            if not found and not candidates and not decisions:
                 summary += (
                     " Neither the corpus nor the web research produced a usable "
                     "source for this task — the books do not cover it."
@@ -478,10 +487,15 @@ class KnowledgeDiscoveryNode(NodeAgent):
             if report.get("error"):
                 detail = f"failed · {report['error'][:90]}"
             else:
+                decisions = len(findings.get("needs_decision") or [])
                 detail = (
                     f"{found} corpus title(s) · {candidates} web candidate(s) "
                     f"· {assigned_now} assignment(s) · {searched} chunk(s) searched"
                 )
+                if decisions:
+                    # Never hide an open human decision behind a zero candidate
+                    # count: this line is the one place the operator looks.
+                    detail += f" · ⚠️ {decisions} decision(s) awaiting a human"
             console.print(
                 f"[#9C27B0]📚 [KNOWLEDGE DISCOVERY][/#9C27B0] [dim]{detail}[/dim]"
             )

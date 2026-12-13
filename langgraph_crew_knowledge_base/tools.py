@@ -1049,6 +1049,74 @@ def knowledge_base___recommend_titles(
     }, indent=2)
 
 
+def knowledge_base___approve_install(
+    source: str,
+    title: str = "",
+    license: str = "",
+    license_url: str = "",
+    reason: str = "",
+) -> str:
+    """
+    Ask a human to approve installing one document into the corpus.
+
+    This is the DECISION step of a corpus install, not the install itself. It is
+    guarded by the policy ``kb-install-approval-tool`` (``enforce: ask``,
+    ``policies/knowledge-install.yaml``): the first attempt is blocked and you
+    must ask the human with ``workspace___ask_human`` — naming the document, the
+    licence and where it is stated — then retry this **identical** call. On
+    success it returns a one-shot token for ``chunk_document``.
+
+    Use it when the licence is unclear. When the licence is known and allowed
+    (CC-BY, CC-BY-SA, CC0, MIT, Apache-2.0, public domain) and ``license_url``
+    states it, call ``chunk_document`` directly — no approval is needed.
+
+    Args:
+        source: The exact document reference you will pass to
+            ``chunk_document`` as ``source_path`` (a vault root ref or a path).
+        title: The document title, so the human knows what they approve.
+        license: The licence the human is confirming, if known.
+        license_url: Where the licence is stated (the page you read it on).
+        reason: Why this document is needed for the task.
+
+    Returns:
+        JSON string with the token, or the reason it was refused.
+    """
+    from langgraph_crew_knowledge_base import licences
+
+    token, error = licences.issue_install_approval(
+        source,
+        license=license,
+        license_url=license_url,
+        title=title,
+        reason=reason,
+    )
+    if error:
+        return json.dumps(
+            {"status": "error", "source": source, "error": error},
+            indent=2,
+        )
+
+    policy = licences.load_install_policy()
+    return json.dumps(
+        {
+            "status": "approved",
+            "source": licences.approval_subject(source),
+            "title": title,
+            "license": license,
+            "license_url": license_url,
+            "approval_id": token,
+            "expires_in_s": policy.approval_ttl_seconds,
+            "max_uses": policy.approval_max_uses,
+            "next": (
+                "knowledge_base___chunk_document("
+                f"source_path={source!r}, corpus=<corpus>, "
+                f"license={license!r}, approval_id=<approval_id>)"
+            ),
+        },
+        indent=2,
+    )
+
+
 def knowledge_base___chunk_document(
     source_path: str,
     corpus: str,
@@ -1057,6 +1125,9 @@ def knowledge_base___chunk_document(
     tier: str = "standard",
     categories: Optional[List[str]] = None,
     background: bool = True,
+    license: str = "",
+    license_url: str = "",
+    approval_id: str = "",
 ) -> str:
     """
     Index a document (PDF/EPUB/MD) into the knowledge base.
@@ -1070,6 +1141,13 @@ def knowledge_base___chunk_document(
     otherwise) and then indexed by the same code path as markdown, so both end
     up in the same shape (:mod:`extract`, :func:`indexer.index_text`).
 
+    **The licence gate.** Nothing reaches the corpus without a verified licence
+    or a recorded human approval (see
+    :mod:`langgraph_crew_knowledge_base.licences`): pass ``license`` plus the
+    ``license_url`` that states it, or run
+    ``knowledge_base___approve_install`` first and pass the returned
+    ``approval_id``. A refused call explains the next step; it does not write.
+
     Args:
         source_path: Path to the document (vault path or absolute path)
         corpus: Corpus to add to
@@ -1080,6 +1158,12 @@ def knowledge_base___chunk_document(
         background: Kept for API compatibility. Indexing is synchronous because
             there is no worker to drain a queue; a "queued" answer that nothing
             processes is what made this tool look broken.
+        license: The document's licence (e.g. ``CC-BY-4.0``). Recorded on every
+            chunk so a citation can state it.
+        license_url: Where the licence is stated. An allowlisted licence with
+            no URL is not trusted and needs a human approval.
+        approval_id: Token from ``knowledge_base___approve_install``, for a
+            licence a human confirmed.
 
     Returns:
         JSON string with the ingestion result (status, chunks, book_id)
@@ -1092,7 +1176,8 @@ def knowledge_base___chunk_document(
 
         # One implementation: the vault ingest already resolves a path, picks
         # the extraction, indexes and reports. Calling it keeps this tool from
-        # drifting from the code that actually writes the corpus.
+        # drifting from the code that actually writes the corpus. The licence
+        # gate lives there too, so it cannot be walked around from this side.
         raw = knowledge_base___ingest_from_root(
             root_ref=source_path,
             corpus=corpus,
@@ -1101,6 +1186,9 @@ def knowledge_base___chunk_document(
             tier=tier,
             categories=categories,
             background=False,
+            license=license,
+            license_url=license_url,
+            approval_id=approval_id,
         )
     except Exception as exc:  # noqa: BLE001 - report, never crash the caller
         return json.dumps(
@@ -1768,6 +1856,8 @@ __all__ = [
     # Chunking
     "knowledge_base___chunk_document",
     "knowledge_base___chunk_status",
+    # Install decision (policy-gated HITL → one-shot token)
+    "knowledge_base___approve_install",
     # Assignment (store) + access control (store + manifest)
     "knowledge_base___assign_to_agent",
     "knowledge_base___list_assignments",

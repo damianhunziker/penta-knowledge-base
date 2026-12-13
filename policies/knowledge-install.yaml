@@ -1,0 +1,63 @@
+spec_version: 1
+kind: policy
+metadata:
+  id: knowledge-install-approval
+  version: 1.0.0
+  description: >-
+    Approval policy for installing a discovered document into the knowledge
+    corpus. A document enters the corpus only with a verified licence
+    (CC-BY, CC-BY-SA, CC0, MIT, Apache-2.0, public domain) that names where the
+    licence is stated, or with a recorded human approval. Installing a document
+    is a licence decision, not an agent choice: an unknown licence must reach a
+    human, not a worker prompt.
+
+install:
+  # Ingested without a prompt when the licence is on this allowlist AND a
+  # licence_url names where the licence is stated. Versions are accepted for
+  # the `cc-by` / `cc-by-sa` families (`cc-by-4.0`), other restrictions are
+  # never (`cc-by-nc-4.0` is not `cc-by`).
+  #
+  # Override without editing this file: KNOWLEDGE_VERIFIED_LICENCES="cc-by-4.0,mit"
+  verified_licences:
+    - cc-by
+    - cc-by-sa
+    - cc0
+    - cc0-1.0
+    - public-domain
+    - pddl
+    - mit
+    - apache-2.0
+
+  # A licence claim with no licence URL is not trusted: a human approves it.
+  require_license_url: true
+
+  # Lifetime of an issued approval token: long enough that a retry after a
+  # failed fetch or a slow download does not need a second prompt, short enough
+  # that the approval does not live forever. Entries are purged afterwards.
+  approval_ttl_seconds: 259200      # 3 days
+  # How often the approved install may be retried before asking again.
+  approval_max_uses: 5
+
+# The install itself is not a tool call, so the `install:` block above is
+# enforced by `langgraph_crew_knowledge_base.licences` on the ONE write path
+# (`knowledge_base___ingest_from_root`, which `chunk_document` delegates to).
+# Approving an install *is* a tool call, and it must be a human decision: the
+# tool below is refused until a human answered `workspace___ask_human` for that
+# exact call, and a "ja"/"yes"/"ok" is what releases it.
+#
+# A HITL *timeout* releases nothing. `HITL_AUTO_EXECUTE_TIMEOUT` makes an
+# unanswered prompt return the word "approve" so an unattended run can continue;
+# `tools/ask_human_tool._apply_policy_approval` refuses to turn that into a
+# policy approval and says so. A licence nobody reviewed is not a licence.
+rules:
+  - id: kb-install-approval-tool
+    trigger: tool_call
+    when: tool == "knowledge_base___approve_install"
+    enforce: ask
+    severity: high
+    message: >-
+      Installing a document into the corpus is a licence decision. Ask the human
+      first with workspace___ask_human — name the document, the licence you
+      believe applies and the URL that states it — then retry this exact call.
+      A "ja"/"yes" releases it; any other answer approves nothing and the
+      install stays blocked.

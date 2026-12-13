@@ -138,6 +138,7 @@ class KnowledgeBaseProvider:
             knowledge_base___recommend_titles,
             knowledge_base___chunk_document,
             knowledge_base___chunk_status,
+            knowledge_base___approve_install,
             knowledge_base___assign_to_agent,
             knowledge_base___list_assignments,
             knowledge_base___grant_access,
@@ -165,6 +166,8 @@ class KnowledgeBaseProvider:
             # Chunking
             knowledge_base___chunk_document,
             knowledge_base___chunk_status,
+            # Install decision (policy-gated HITL → one-shot token)
+            knowledge_base___approve_install,
             # Assignment + access control
             knowledge_base___assign_to_agent,
             knowledge_base___list_assignments,

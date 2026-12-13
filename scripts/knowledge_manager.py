@@ -117,7 +117,8 @@ def show_bases(manager, query: str = "") -> None:
         # died with an "Error in chat loop" instead of running.
         hint = (
             '  knowledge_base___ingest_from_root('
-            'root_ref="project-vault:Knowledge/book.pdf", corpus="…")'
+            'root_ref="project-vault:Knowledge/book.pdf", corpus="…", '
+            'license="CC-BY-4.0", license_url="…")'
         )
         print(f"  {_c(hint, Style.DIM)}")
         return
