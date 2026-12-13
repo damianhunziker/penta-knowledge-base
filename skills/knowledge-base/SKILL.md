@@ -161,4 +161,14 @@ x-penta:
 
 Planner sets `requires_knowledge_discovery: true` → discovery node runs.
 
-Workflow: scout (search corpus) → researcher (find PDFs) → curator (chunk & assign).
+One scout, two rounds, one JSON report: it searches the corpus, researches the
+gap on the web, then installs and assigns. An unclear licence is settled through
+the install policy (`approve_install` is refused → `ask_human` → the released
+call returns a one-shot `approval_id` → the install redeems it).
+
+Whatever the scout leaves unsettled the run asks the operator itself, after the
+scout answers (`langgraph_crew_knowledge_base/decisions.py`) — the same routine,
+one question per candidate. `ja` installs and assigns; `nein`, no answer or a
+HITL timeout installs nothing and stays in `needs_decision` with the answer that
+was given. A candidate that exists only as a URL is asked about but not
+installed: put it in `project-vault:Knowledge/` first.

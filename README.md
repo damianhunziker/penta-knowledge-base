@@ -143,6 +143,32 @@ A `nein` or no answer leaves the decision **open**: it is reported in
 (`⚠️ N decision(s) awaiting a human`) and in the closing summary, and the worker
 is told not to install it itself. A HITL *timeout* never counts as approval.
 
+### Nothing is left lying in the report
+
+The scout is an LLM and can run out of turns, so "the scout asks" cannot be the
+only way a question reaches a human. After the scout answers, the run puts every
+decision that is still unasked to the operator itself
+(`langgraph_crew_knowledge_base/decisions.py`) — one question per candidate, with
+the title, the source, the licence and where it was looked for. It is the same
+routine, not a second gate:
+
+```
+approvals.record_pending()   the exact call a "yes" releases
+ask_human                     the operator, with the full context
+approvals.is_approved()       the released call, and only that one
+approvals.issue()             a one-shot token bound to the document
+ingest_from_root(approval_id) the one write path redeems it
+```
+
+A `ja` therefore installs *and assigns* the document, and it disappears from
+`needs_decision`. A `nein`, no answer or a timeout keeps it open with the answer
+that was actually given (`asked: true`), so the list in the handoff always means
+"a human was asked and did not settle this" — never "nobody noticed".
+A candidate that exists only as a URL is asked about too, but it is not
+installed: the report says the file still has to be placed in the vault
+(`project-vault:Knowledge/`), because discovery has no download step and
+pretending otherwise would be a silent fallback.
+
 The report (`round1_existing`, `round2_web`, `round3_installed`,
 `answer_for_worker`) is injected into the worker prompt.
 

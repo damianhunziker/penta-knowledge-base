@@ -68,6 +68,9 @@ def _decision_lines(decisions: Any) -> List[str]:
             parts.append(f" — answer: {answer}")
         elif asked:
             parts.append(" — asked, no answer")
+        detail = entry.get("detail") or ""
+        if detail:
+            parts.append(f" ({detail})")
         lines.append("".join(parts))
     return lines
 

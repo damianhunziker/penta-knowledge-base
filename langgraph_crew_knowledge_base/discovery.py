@@ -193,7 +193,69 @@ async def run_discovery(
         "elapsed_s": round(elapsed, 1),
         "source": "llm",
     }
+
+    # ── Settle what the scout left open ────────────────────────────────
+    # ``needs_decision`` used to be handed to the WORKER, which cannot decide a
+    # licence and is told not to install. The operator is asked here, with the
+    # same policy → ``ask_human`` → one-shot-token routine the install itself
+    # uses (see ``decisions.py``), so an open decision means "asked and not
+    # settled" and never "nobody noticed".
+    try:
+        from langgraph_crew_knowledge_base.decisions import settle_open_decisions
+
+        settled = await settle_open_decisions(
+            report,
+            agent=role,
+            customer=str(state.get("customer_id") or ""),
+            project=str(state.get("project_id") or ""),
+        )
+    except Exception as exc:  # noqa: BLE001 - a run must not die on a question
+        logger.warning(
+            "[KNOWLEDGE_DISCOVERY] could not settle the open decisions: %s", exc
+        )
+        report["_meta"]["decisions"] = {
+            "failed": 1,
+            "error": f"{type(exc).__name__}: {exc}",
+            "source": "policy+ask_human",
+        }
+        settled = {}
+
+    if settled.get("asked"):
+        logger.warning(
+            "[KNOWLEDGE_DISCOVERY] put %d open licence decision(s) to the human: "
+            "%d installed, %d declined, %d unanswered, %d not installable, "
+            "%d failed",
+            settled.get("asked", 0), settled.get("installed", 0),
+            settled.get("declined", 0), settled.get("unanswered", 0),
+            settled.get("not_installable", 0), settled.get("failed", 0),
+        )
+    if settled:
+        report["answer_for_worker"] = _with_settled_note(
+            str(report.get("answer_for_worker") or ""), report, settled
+        )
     return report
+
+
+def _with_settled_note(
+    answer: str, report: Dict[str, Any], settled: Dict[str, Any]
+) -> str:
+    """Add what the human decided after the scout answered, or nothing."""
+    installed = settled.get("installed", 0)
+    open_now = len((report.get("round2_web") or {}).get("needs_decision") or [])
+    parts: List[str] = []
+    if installed:
+        parts.append(
+            f"After the run the operator approved {installed} document(s); they "
+            "are installed and assigned."
+        )
+    if open_now:
+        parts.append(
+            f"{open_now} licence decision(s) are still open with the operator — "
+            "do not install them yourself."
+        )
+    if not parts:
+        return answer
+    return (answer + " " + " ".join(parts)).strip()
 
 
 def _failed(

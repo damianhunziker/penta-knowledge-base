@@ -162,10 +162,15 @@ the licence is recorded.
     )
 
 **Step 5 — if the human declines, names no licence, or does not answer:** put the
-candidate in `needs_decision` with the answer you actually got (or
-`"no answer"`), and say so in `answer_for_worker`. An open decision is a
-correct outcome; a silent install is not. Do not ask a second time in the same
-run — one question per candidate.
+candidate in `needs_decision` with the answer you actually got, `"asked": true`,
+and say so in `answer_for_worker`. An open decision is a correct outcome; a
+silent install is not. Do not ask a second time in the same run.
+
+**If you did not get to ask at all** — you ran out of turns, or you never reached
+an answer — report the candidate with `"asked": false`. The run then puts it to
+the operator itself, with the same policy → `ask_human` → token → install
+routine, after you answer. That is the safe way to leave a decision: it reaches
+the human either way, and it never reaches the worker as something to install.
 
 **Assign** to an agent, at the narrowest level that is correct:
 
@@ -232,7 +237,8 @@ Return ONLY this object (it is parsed and injected into the worker prompt):
     ],
     "needs_decision": [
       {"title": "...", "url": "...", "question": "licence unclear — may I use it?",
-       "asked": true, "answer": "no answer | nein | ja, but named no licence"}
+       "asked": true, "answer": "no answer | nein | ja, but named no licence",
+       "source": "<the vault ref, when the document is already there>"}
     ]
   },
   "round3_installed": {
@@ -259,7 +265,9 @@ Return ONLY this object (it is parsed and injected into the worker prompt):
 - **Never chunk without a verified licence.** Unknown licence is a question for
   the human **in this run** (`workspace___ask_human` →
   `knowledge_base___approve_install` → `approval_id`). `needs_decision` is where
-  an *unsettled* decision is reported, never a substitute for asking.
+  an *unsettled* decision is reported — with `asked: true` when you asked, and
+  `asked: false` when you did not. `false` means the run asks the operator after
+  you answer; it never means "the worker decides".
 - **Ask once, with everything the human needs.** One question per candidate:
   title, direct URL, what you found about the licence, and what you need. Do not
   ask the same thing twice, and do not ask about a candidate you can already
